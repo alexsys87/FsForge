@@ -19,12 +19,16 @@ public sealed class SettingsViewModel : DialogViewModel
 {
     private readonly IDialogService _dialogs;
     private AppSettings _settings;
+    private bool _explorerMenuEnabled;
 
-    public SettingsViewModel(AppSettings current, IDialogService dialogs, string settingsPath)
+    /// <param name="explorerMenu">Whether the Explorer context menu item is on now; null when this copy of the program cannot add it.</param>
+    public SettingsViewModel(AppSettings current, IDialogService dialogs, string settingsPath, bool? explorerMenu = null)
     {
         _dialogs = dialogs;
         _settings = current.Clone();
         SettingsPath = settingsPath;
+        ExplorerMenuAvailable = explorerMenu is not null;
+        _explorerMenuEnabled = explorerMenu == true;
         Title = L.T("Настройки");
         AcceptText = L.T("Сохранить");
         ResetCommand = new RelayCommand(Reset);
@@ -52,6 +56,19 @@ public sealed class SettingsViewModel : DialogViewModel
     public RelayCommand BrowseTempCommand { get; }
     public RelayCommand ClearRecentCommand { get; }
     public AppSettings? Result { get; private set; }
+
+    /// <summary>The program runs as FsForge.exe and can add itself to the Explorer context menu.</summary>
+    public bool ExplorerMenuAvailable { get; }
+
+    /// <summary>"Open with FsForge" in the Explorer context menu; applied by the caller when the dialog is accepted.</summary>
+    public bool ExplorerMenuEnabled
+    {
+        get => _explorerMenuEnabled;
+        set => SetProperty(ref _explorerMenuEnabled, value);
+    }
+
+    /// <summary>The extensions of the menu item, as accepted (null until the dialog is accepted with the item on).</summary>
+    public IReadOnlyList<string>? ExplorerMenuExtensionList { get; private set; }
 
     public string RecentCountText => L.F("В списке недавних: {0}", _settings.RecentFiles.Count);
 
@@ -201,6 +218,15 @@ public sealed class SettingsViewModel : DialogViewModel
         {
             Error = L.T("Папка для временных файлов не существует.");
             return false;
+        }
+        if (ExplorerMenuAvailable && ExplorerMenuEnabled)
+        {
+            if (ExplorerMenuExtensions.Parse(s.ExplorerMenuExtensions, out string? menuError) is not { } list)
+            {
+                Error = menuError;
+                return false;
+            }
+            ExplorerMenuExtensionList = list;
         }
         if (s.ReservedPercentInvalid())
         {

@@ -1379,6 +1379,30 @@
                 </StackPanel>
             </Border>
 
+            <StackPanel Visibility="{Binding ExplorerMenuAvailable, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Style="{StaticResource Section}" Text="{l:Tr 'Проводник Windows'}" />
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <HeaderedContentControl Header="{l:Tr 'Пункт «Открыть с помощью FsForge» в контекстном меню файлов'}" Style="{StaticResource Row}">
+                            <ui:ToggleSwitch IsChecked="{Binding ExplorerMenuEnabled}" />
+                        </HeaderedContentControl>
+                        <HeaderedContentControl Header="{l:Tr 'Для файлов с расширениями'}" Style="{StaticResource Row}">
+                            <ui:TextBox
+                                Width="300"
+                                IsEnabled="{Binding ExplorerMenuEnabled}"
+                                MaxLines="4"
+                                MinLines="2"
+                                Text="{Binding Settings.ExplorerMenuExtensions}"
+                                TextWrapping="Wrap" />
+                        </HeaderedContentControl>
+                        <TextBlock
+                            Margin="0,0,0,8"
+                            Style="{StaticResource Hint}"
+                            Text="{l:Tr 'Пункт добавляется только для вашей учётной записи Windows, права администратора не нужны, программы по умолчанию для этих файлов не меняются. FsForge появляется и в подменю «Открыть с помощью». В Windows 11 сам пункт находится в разделе «Показать дополнительные параметры». Проводник смотрит только на последнее расширение: файлы .img.xz и .tar.gz получают пункт по расширениям xz и gz.'}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
             <TextBlock Style="{StaticResource Section}" Text="{l:Tr 'Сохранение'}" />
             <Border Style="{StaticResource Card}">
                 <StackPanel>

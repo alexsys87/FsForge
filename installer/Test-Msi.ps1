@@ -63,7 +63,24 @@ try {
     if (-not (Get-MsiValue 'SELECT `Name` FROM `Icon` WHERE `Name` = ''FsForge.exe''')) {
         throw 'The MSI does not contain the shortcut icon.'
     }
-    Write-Host 'MSI wizard metadata verified: destination folder, browse dialog, navigation and embedded shortcut icon.'
+    foreach ($action in @(
+        @{ Id = 'RegisterExplorerMenu'; Switch = '--register-explorer-menu' },
+        @{ Id = 'UnregisterExplorerMenu'; Switch = '--unregister-explorer-menu' }
+    )) {
+        if ((Get-MsiValue "SELECT ``Target`` FROM ``CustomAction`` WHERE ``Action`` = '$($action.Id)'") -ne $action.Switch) {
+            throw "The custom action $($action.Id) does not start FsForge.exe with $($action.Switch)."
+        }
+    }
+    if ((Get-MsiValue 'SELECT `Argument` FROM `ControlEvent` WHERE `Dialog_` = ''ExitDialog'' AND `Control_` = ''Finish'' AND `Event` = ''DoAction'' AND `Argument` = ''RegisterExplorerMenu''') -ne 'RegisterExplorerMenu') {
+        throw 'The Explorer menu checkbox of the last page is not connected to RegisterExplorerMenu.'
+    }
+    if (-not (Get-MsiValue 'SELECT `Value` FROM `Property` WHERE `Property` = ''WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT''')) {
+        throw 'The last page has no Explorer menu checkbox.'
+    }
+    if ((Get-MsiValue 'SELECT `Condition` FROM `InstallExecuteSequence` WHERE `Action` = ''UnregisterExplorerMenu''') -notmatch 'REMOVE~="ALL"') {
+        throw 'Uninstallation does not remove the Explorer menu item.'
+    }
+    Write-Host 'MSI wizard metadata verified: destination folder, browse dialog, navigation, embedded shortcut icon and Explorer menu actions.'
 } finally {
     [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
     [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
@@ -75,6 +92,11 @@ function Invoke-Msi([string[]]$Arguments) {
 }
 $shortcutPath = $null
 $desktopShortcutPath = $null
+$explorerVerbKey = 'HKCU:\Software\Classes\SystemFileAssociations\.sqfs\shell\FsForge.Open'
+$explorerVerbCommandKey = "$explorerVerbKey\command"
+$explorerOpenWithKey = 'HKCU:\Software\Classes\.sqfs\OpenWithList\FsForge.exe'
+$explorerStateKey = 'HKCU:\Software\FsForge\ExplorerMenu'
+if (Test-Path -LiteralPath $explorerStateKey) { throw 'Run the test for a Windows user without the FsForge Explorer menu item.' }
 try {
     Invoke-Msi @('/i', "`"$msi`"", '/qn', '/norestart', "INSTALLFOLDER=`"$install`"", '/L*v', "`"$logs/install.log`"")
     $sourceFiles = @(Get-ChildItem -LiteralPath $publish -File -Recurse)
@@ -124,9 +146,25 @@ try {
     } finally {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
     }
+
+    # The checkbox of the last page starts the installed program with this switch (a silent install shows no page).
+    $exe = Join-Path $install 'FsForge.exe'
+    $process = Start-Process -FilePath $exe -ArgumentList '--register-explorer-menu' -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "FsForge.exe --register-explorer-menu failed with exit code $($process.ExitCode)." }
+    $verbCommand = (Get-Item -LiteralPath $explorerVerbCommandKey -ErrorAction SilentlyContinue)
+    if (-not $verbCommand -or $verbCommand.GetValue('') -ne "`"$exe`" `"%1`"") { throw 'The Explorer menu command for .sqfs files is missing or wrong.' }
+    $verbTitle = (Get-Item -LiteralPath $explorerVerbKey).GetValue('MUIVerb')
+    if ($verbTitle -notmatch 'FsForge') { throw "Unexpected Explorer menu title: $verbTitle" }
+    if (-not (Test-Path -LiteralPath $explorerOpenWithKey)) { throw 'FsForge is not in the "Open with" list of .sqfs files.' }
+    if (-not (Test-Path -LiteralPath $explorerStateKey)) { throw 'The Explorer menu state was not recorded.' }
+    Write-Host "Explorer menu item verified: $verbTitle -> $($verbCommand.GetValue(''))"
 } finally {
     Invoke-Msi @('/x', "`"$msi`"", '/qn', '/norestart', '/L*v', "`"$logs/uninstall.log`"")
 }
+if (Test-Path -LiteralPath $explorerVerbKey) { throw 'The Explorer menu item remains after uninstall.' }
+if (Test-Path -LiteralPath $explorerStateKey) { throw 'The Explorer menu state remains after uninstall.' }
+if (Test-Path -LiteralPath $explorerOpenWithKey) { throw 'FsForge remains in the "Open with" list after uninstall.' }
+Write-Host 'Explorer menu removal on uninstall verified.'
 if (Test-Path -LiteralPath $install) { throw 'Installation directory remains after uninstall.' }
 if ($shortcutPath -and (Test-Path -LiteralPath $shortcutPath)) { throw 'Start menu shortcut remains after uninstall.' }
 if ($desktopShortcutPath -and (Test-Path -LiteralPath $desktopShortcutPath)) { throw 'Desktop shortcut remains after uninstall.' }

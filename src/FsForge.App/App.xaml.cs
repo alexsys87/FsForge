@@ -21,6 +21,12 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // The MSI installer adds and removes the Explorer menu item through the program: no window then.
+        if (RegistryExplorerMenu.TryRunSwitch(e.Args, out int exitCode))
+        {
+            Shutdown(exitCode);
+            return;
+        }
         DispatcherUnhandledException += OnUnhandledException;
         AsyncRelayCommand.UnhandledException = ex => ReportCrash(ex);
 
@@ -32,9 +38,19 @@ public partial class App : Application
         // Theme dictionaries are replaced before any control exists, not under a window that is already shown.
         Views.MainWindow.ApplyThemeResources(settings, Views.MainWindow.BackdropOf(settings));
 
+        RegistryExplorerMenu? explorerMenu = RegistryExplorerMenu.ForThisProcess();
+        try
+        {
+            explorerMenu?.RepairIfMoved();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // The item keeps its old target; the settings dialog can write it again.
+        }
+
         MainWindow? window = null;
         var dialogs = new DialogService(() => window, () => window?.SnackbarHost);
-        _viewModel = new MainViewModel(dialogs, new ShellService(), new UiDispatcher(Dispatcher), store, settings, UpdateService.ForThisProcess(Http));
+        _viewModel = new MainViewModel(dialogs, new ShellService(), new UiDispatcher(Dispatcher), store, settings, UpdateService.ForThisProcess(Http), explorerMenu);
         window = new MainWindow(_viewModel);
         _viewModel.ExitRequested += () => window.Close();
         MainWindow = window;
