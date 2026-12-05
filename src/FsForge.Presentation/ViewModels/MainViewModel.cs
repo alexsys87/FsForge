@@ -26,6 +26,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly IUiDispatcher _ui;
     private readonly SettingsStore _store;
     private readonly UpdateService? _updates;
+    private readonly IExplorerMenu? _explorerMenu;
     private readonly List<ICommand> _commands = new();
     private readonly Stack<string> _back = new(), _forward = new();
     private readonly List<EditSession> _edits = new();
@@ -53,9 +54,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private sealed record EditSession(string ImagePath, string HostPath, long Length, DateTime LastWriteUtc);
 
     /// <param name="updates">Checks GitHub for new releases; null turns the update commands off.</param>
-    public MainViewModel(IDialogService dialogs, IShellService shell, IUiDispatcher ui, SettingsStore store, AppSettings settings, UpdateService? updates = null)
+    /// <param name="explorerMenu">Adds "Open with FsForge" to the Explorer context menu; null hides the setting.</param>
+    public MainViewModel(IDialogService dialogs, IShellService shell, IUiDispatcher ui, SettingsStore store, AppSettings settings,
+        UpdateService? updates = null, IExplorerMenu? explorerMenu = null)
     {
         _updates = updates;
+        _explorerMenu = explorerMenu;
         _dialogs = dialogs;
         _shell = shell;
         _ui = ui;
@@ -1894,9 +1898,50 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void ShowSettings()
     {
-        var vm = new SettingsViewModel(_settings, _dialogs, _store.FilePath);
+        IReadOnlyList<string>? registered = ReadExplorerMenu();
+        var vm = new SettingsViewModel(_settings, _dialogs, _store.FilePath, registered is null ? null : registered.Count > 0);
         if (!_dialogs.ShowDialog(vm) || vm.Result is null) return;
         ApplySettings(vm.Result);
+        if (registered is not null) ApplyExplorerMenu(registered, vm.ExplorerMenuEnabled ? vm.ExplorerMenuExtensionList : null);
+    }
+
+    /// <summary>The extensions the Explorer menu item is registered for; null when it is not available or cannot be read.</summary>
+    private IReadOnlyList<string>? ReadExplorerMenu()
+    {
+        if (_explorerMenu is null) return null;
+        try
+        {
+            return _explorerMenu.Registered();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Adds, updates or removes the Explorer menu item; <paramref name="wanted"/> null turns it off.</summary>
+    private void ApplyExplorerMenu(IReadOnlyList<string> registered, IReadOnlyList<string>? wanted)
+    {
+        string title = L.T("Контекстное меню проводника");
+        try
+        {
+            if (wanted is not null)
+            {
+                // Writing again also points the item at this copy of the program if it has moved.
+                _explorerMenu!.Register(wanted);
+                if (!registered.SequenceEqual(wanted))
+                    _dialogs.Notify(title, L.F("Пункт «Открыть с помощью FsForge» добавлен для файлов: {0}.", ExplorerMenuExtensions.Format(wanted)), MessageKind.Success);
+            }
+            else if (registered.Count > 0)
+            {
+                _explorerMenu!.Unregister();
+                _dialogs.Notify(title, L.T("Пункт «Открыть с помощью FsForge» убран из контекстного меню."), MessageKind.Success);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            _dialogs.Notify(title, L.T("Не удалось изменить контекстное меню проводника:") + " " + ex.Message, MessageKind.Warning);
+        }
     }
 
     /// <summary>Replaces the settings, saves them and refreshes everything that depends on them.</summary>

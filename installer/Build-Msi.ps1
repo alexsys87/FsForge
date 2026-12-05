@@ -72,6 +72,7 @@ $appMenu = Add-Element $menu 'Directory' @{ Id = 'ApplicationProgramsFolder'; Na
 $desktop = Add-Element $package 'StandardDirectory' @{ Id = 'DesktopFolder' }
 $feature = Add-Element $package 'Feature' @{ Id = 'MainFeature'; Title = 'FsForge'; Level = '1' }
 $directories = @{ '' = $install }
+$exeFileId = $null
 function Get-DirectoryNode([string]$RelativePath) {
     if ($directories.ContainsKey($RelativePath)) { return $directories[$RelativePath] }
     $parentPath = [IO.Path]::GetDirectoryName($RelativePath)
@@ -93,6 +94,7 @@ foreach ($file in (Get-ChildItem -LiteralPath $publish -File -Recurse | Sort-Obj
     $fileNode = Add-Element $component 'File' @{
         Id = (Get-StableId 'F' $relative); Source = $file.FullName; KeyPath = 'yes'
     }
+    if ($relative -eq 'FsForge.exe') { $exeFileId = $fileNode.GetAttribute('Id') }
     # The Start menu shortcut is authored below with an explicit exe target and icon index.
     [void](Add-Element $feature 'ComponentRef' @{ Id = $componentId })
 }
@@ -119,6 +121,45 @@ $desktopComponent = Add-Element $desktop 'Component' @{ Id = 'DesktopShortcutCom
     Type = 'integer'; Value = '1'; KeyPath = 'yes'
 })
 [void](Add-Element $feature 'ComponentRef' @{ Id = 'DesktopShortcutComponent' })
+# "Open with FsForge" in the Explorer context menu. The program writes it for the user who runs it
+# (HKCU\Software\Classes, see RegistryExplorerMenu): a checkbox on the last page of the wizard starts
+# "FsForge.exe --register-explorer-menu", and removing the product starts "--unregister-explorer-menu" first.
+if (-not $exeFileId) { throw 'FsForge.exe was not added to the package.' }
+[void](Add-Element $package 'CustomAction' @{
+    Id = 'RegisterExplorerMenu'; FileRef = $exeFileId; ExeCommand = '--register-explorer-menu'
+    Execute = 'immediate'; Return = 'ignore'
+})
+[void](Add-Element $package 'CustomAction' @{
+    Id = 'UnregisterExplorerMenu'; FileRef = $exeFileId; ExeCommand = '--unregister-explorer-menu'
+    Execute = 'immediate'; Return = 'ignore'
+})
+# Immediate actions run as the user, who owns the HKCU keys; the files are still there before InstallInitialize.
+# An upgrade keeps the item: the new version is installed in the same folder.
+$executeSequence = Add-Element $package 'InstallExecuteSequence'
+[void](Add-Element $executeSequence 'Custom' @{
+    Action = 'UnregisterExplorerMenu'; Before = 'InstallInitialize'
+    Condition = 'REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
+})
+# Checked on a new installation; on an upgrade it shows whether the item is there now.
+$menuState = Add-Element $package 'Property' @{ Id = 'FSFORGE_EXPLORERMENU' }
+[void](Add-Element $menuState 'RegistrySearch' @{
+    Id = 'ExplorerMenuSearch'; Root = 'HKCU'; Key = 'Software\FsForge\ExplorerMenu'; Name = 'Executable'; Type = 'raw'
+})
+[void](Add-Element $package 'Property' @{
+    Id = 'WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT'; Value = 'Add "Open with FsForge" to the Explorer context menu'
+})
+[void](Add-Element $package 'SetProperty' @{
+    Id = 'WIXUI_EXITDIALOGOPTIONALCHECKBOX'; Value = '1'; Before = 'CostInitialize'; Sequence = 'ui'
+    Condition = 'NOT WIX_UPGRADE_DETECTED OR FSFORGE_EXPLORERMENU'
+})
+[void](Add-Element $ui 'Publish' @{
+    Dialog = 'ExitDialog'; Control = 'Finish'; Event = 'DoAction'; Value = 'RegisterExplorerMenu'
+    Order = '1'; Condition = 'WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed'
+})
+[void](Add-Element $ui 'Publish' @{
+    Dialog = 'ExitDialog'; Control = 'Finish'; Event = 'DoAction'; Value = 'UnregisterExplorerMenu'
+    Order = '1'; Condition = 'WIXUI_EXITDIALOGOPTIONALCHECKBOX <> 1 AND FSFORGE_EXPLORERMENU AND WIX_UPGRADE_DETECTED AND NOT Installed'
+})
 $doc.Save($wxsPath)
 & $WixPath build $wxsPath -arch x64 -ext WixToolset.UI.wixext -culture en-US -o $output
 if ($LASTEXITCODE -ne 0) { throw "WiX build failed with exit code $LASTEXITCODE." }

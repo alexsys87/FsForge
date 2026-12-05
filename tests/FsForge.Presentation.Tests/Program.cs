@@ -69,6 +69,16 @@ internal sealed class FakeGitHub : HttpMessageHandler
     }
 }
 
+/// <summary>Stand-in for the registry of the Windows user: remembers what the Explorer menu item was registered for.</summary>
+internal sealed class FakeExplorerMenu : IExplorerMenu
+{
+    public List<string> Extensions = new();
+    public int Registrations, Removals;
+    public IReadOnlyList<string> Registered() => Extensions.ToList();
+    public void Register(IReadOnlyList<string> extensions) { Extensions = extensions.ToList(); Registrations++; }
+    public void Unregister() { Extensions.Clear(); Removals++; }
+}
+
 internal sealed class FakeShell : IShellService
 {
     public readonly List<string> Folders = new(), Files = new();
@@ -2184,6 +2194,60 @@ internal static class Program
                 Check(r.ReadToEnd() == "dtparam=audio=on\nenable_uart=1\n", "config.txt was not replaced");
             Check(vm.Document.Tree.Resolve("/cmdline.txt") is null && vm.Document.Tree.Resolve("/overlays/Long Overlay Name.dtbo")!.Inode.Size == 5000, "content of the saved partition");
             vm.Dispose();
+        });
+
+        await Test("Explorer context menu: extensions, settings switch, registration", async () =>
+        {
+            Check(ExplorerMenuExtensions.Parse("IMG, *.sqfs .Ext4;img\n squashfs", out _) is { } list
+                  && string.Join(" ", list) == ".img .sqfs .ext4 .squashfs", "parsing a typed list");
+            Check(ExplorerMenuExtensions.Parse("img, a/b", out string? error) is null && error!.Contains("a/b"), "a bad extension is named: " + error);
+            Check(ExplorerMenuExtensions.Parse(" , ", out error) is null && error is not null, "an empty list is rejected");
+            Check(ExplorerMenuExtensions.Parse(ExplorerMenuExtensions.DefaultText, out _)!.SequenceEqual(ExplorerMenuExtensions.Defaults), "defaults round trip");
+            Check(SettingsStore.Sanitize(new AppSettings { ExplorerMenuExtensions = "img, ??" }).ExplorerMenuExtensions == ExplorerMenuExtensions.DefaultText
+                  && SettingsStore.Sanitize(new AppSettings { ExplorerMenuExtensions = ".IMG;sqfs" }).ExplorerMenuExtensions == "img, sqfs", "settings file repair");
+
+            // Without a registry (dotnet FsForge.dll, tests) the setting is hidden.
+            var (plain, pd, _, _) = NewVm();
+            pd.OnDialog = o => { Check(!((SettingsViewModel)o).ExplorerMenuAvailable, "no menu, no setting"); return false; };
+            plain.SettingsCommand.Execute(null);
+            plain.Dispose();
+
+            var dialogs = new FakeDialogs();
+            var store = new SettingsStore(Path.Combine(_dir, "settings-menu.json"));
+            var menu = new FakeExplorerMenu();
+            var vm = new MainViewModel(dialogs, new FakeShell(), new ImmediateDispatcher(), store, new AppSettings { TempDirectory = _dir }, explorerMenu: menu);
+
+            dialogs.OnDialog = o =>
+            {
+                var sv = (SettingsViewModel)o;
+                Check(sv.ExplorerMenuAvailable && !sv.ExplorerMenuEnabled, "off at first");
+                sv.ExplorerMenuEnabled = true;
+                sv.Settings.ExplorerMenuExtensions = "sqfs, img/";
+                Check(!sv.Accept() && sv.Error!.Contains("img/"), "a bad list keeps the dialog open: " + sv.Error);
+                sv.Settings.ExplorerMenuExtensions = "SQFS; *.img";
+                return sv.Accept();
+            };
+            vm.SettingsCommand.Execute(null);
+            Check(string.Join(" ", menu.Extensions) == ".sqfs .img" && menu.Registrations == 1, "registered: " + string.Join(" ", menu.Extensions));
+            Check(store.Load().ExplorerMenuExtensions == "sqfs, img", "the list is saved in the settings: " + store.Load().ExplorerMenuExtensions);
+            Check(dialogs.Notifications.Count(n => n.Contains("Открыть с помощью FsForge")) == 1, "one notice: " + string.Join("; ", dialogs.Notifications));
+
+            // Accepting the dialog again writes the item again (a moved program is followed) but says nothing.
+            dialogs.OnDialog = o => { Check(((SettingsViewModel)o).ExplorerMenuEnabled, "on when registered"); return ((SettingsViewModel)o).Accept(); };
+            vm.SettingsCommand.Execute(null);
+            Check(menu.Registrations == 2 && dialogs.Notifications.Count == 1, "no notice without a change");
+
+            // Cancelling changes nothing; turning it off removes it.
+            dialogs.OnDialog = o => { ((SettingsViewModel)o).ExplorerMenuEnabled = false; return false; };
+            vm.SettingsCommand.Execute(null);
+            Check(menu.Extensions.Count == 2 && menu.Removals == 0, "cancel keeps the item");
+            dialogs.OnDialog = o => { var sv = (SettingsViewModel)o; sv.ExplorerMenuEnabled = false; sv.Settings.ExplorerMenuExtensions = "??"; return sv.Accept(); };
+            vm.SettingsCommand.Execute(null);
+            Check(menu.Extensions.Count == 0 && menu.Removals == 1, "turned off");
+            Check(dialogs.Notifications.Last().Contains("убран"), "removal notice: " + dialogs.Notifications.Last());
+            Check(store.Load().ExplorerMenuExtensions == ExplorerMenuExtensions.DefaultText, "a bad list with the item off falls back to the defaults");
+            vm.Dispose();
+            await Task.CompletedTask;
         });
 
         await Test("English interface: texts, numbers, plurals, language change notice", async () =>

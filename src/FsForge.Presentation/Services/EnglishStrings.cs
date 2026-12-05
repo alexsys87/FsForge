@@ -879,5 +879,16 @@ internal static class EnglishStrings
         ["Файловая система для флеш-памяти: раздел userdata Android, карты памяти, некоторые роутеры и одноплатники. Монтируется на чтение и запись (Linux 3.8 и новее); хранит права, владельцев, время, ссылки, устройства и расширенные атрибуты. Часть места резервируется под сборку мусора, поэтому образ не бывает меньше нескольких десятков мегабайт."] = "The filesystem for flash memory: the Android userdata partition, memory cards, some routers and single-board computers. Mounted read-write (Linux 3.8 and later); keeps permissions, owners, times, links, devices and extended attributes. Part of the space is reserved for garbage collection, so an image is never smaller than a few tens of megabytes.",
         ["В образе диска F2FS занимает раздел целиком ({0})."] = "In a disk image F2FS takes the whole partition ({0}).",
         ["Пусто — наименьший размер, в который помещаются содержимое и запас свободного места."] = "Empty — the smallest size that holds the content and the free space.",
+        ["«{0}» не похоже на расширение файла: нужны латинские буквы и цифры, например img или sqfs."] = "“{0}” does not look like a file extension: use Latin letters and digits, for example img or sqfs.",
+        ["Укажите хотя бы одно расширение файлов для пункта контекстного меню."] = "Enter at least one file extension for the context menu item.",
+        ["Контекстное меню проводника"] = "Explorer context menu",
+        ["Пункт «Открыть с помощью FsForge» добавлен для файлов: {0}."] = "“Open with FsForge” has been added for files: {0}.",
+        ["Пункт «Открыть с помощью FsForge» убран из контекстного меню."] = "“Open with FsForge” has been removed from the context menu.",
+        ["Не удалось изменить контекстное меню проводника:"] = "Could not change the Explorer context menu:",
+        ["Открыть с помощью FsForge"] = "Open with FsForge",
+        ["Проводник Windows"] = "Windows Explorer",
+        ["Пункт «Открыть с помощью FsForge» в контекстном меню файлов"] = "“Open with FsForge” in the context menu of files",
+        ["Для файлов с расширениями"] = "For files with the extensions",
+        ["Пункт добавляется только для вашей учётной записи Windows, права администратора не нужны, программы по умолчанию для этих файлов не меняются. FsForge появляется и в подменю «Открыть с помощью». В Windows 11 сам пункт находится в разделе «Показать дополнительные параметры». Проводник смотрит только на последнее расширение: файлы .img.xz и .tar.gz получают пункт по расширениям xz и gz."] = "The item is added for your Windows account only: no administrator rights are needed, and the default programs for these files do not change. FsForge also appears in the “Open with” submenu. On Windows 11 the item itself is under “Show more options”. Explorer looks only at the last extension: .img.xz and .tar.gz files get the item through the xz and gz extensions.",
     };
 }

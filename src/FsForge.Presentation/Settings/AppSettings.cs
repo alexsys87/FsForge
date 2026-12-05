@@ -86,6 +86,13 @@ public sealed class AppSettings
     public string LastSaveDirectory { get; set; } = "";
     public string LastHostDirectory { get; set; } = "";
 
+    // ---- Windows Explorer
+    /// <summary>
+    /// Extensions of the "Open with FsForge" context menu item, as typed ("img, sqfs, ext4"). Whether the item is
+    /// on is not stored here: the registry of the current Windows user is the only record of it.
+    /// </summary>
+    public string ExplorerMenuExtensions { get; set; } = FsForge.Presentation.Services.ExplorerMenuExtensions.DefaultText;
+
     // ---- opening
     public bool SearchEmbedded { get; set; } = true;
     public bool ShowWarningsAfterOpen { get; set; } = true;
@@ -371,6 +378,10 @@ public sealed class SettingsStore
         s.Ubifs.JournalBytes = 0;
         s.Ubifs.LogLebs = 0;
         s.TextEditor ??= "";
+        if (FsForge.Presentation.Services.ExplorerMenuExtensions.Parse(s.ExplorerMenuExtensions, out _) is not { } menuExtensions)
+            s.ExplorerMenuExtensions = FsForge.Presentation.Services.ExplorerMenuExtensions.DefaultText;
+        else
+            s.ExplorerMenuExtensions = FsForge.Presentation.Services.ExplorerMenuExtensions.Format(menuExtensions);
         s.TempDirectory ??= "";
         try { s.SquashFs.Validate(); } catch (FsForge.Core.FsException) { s.SquashFs = new SquashFsOptions(); }
         try { s.Ext.Validate(); } catch (FsForge.Core.FsException) { s.Ext = new ExtOptions(); }
