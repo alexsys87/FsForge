@@ -890,5 +890,9 @@ internal static class EnglishStrings
         ["Пункт «Открыть с помощью FsForge» в контекстном меню файлов"] = "“Open with FsForge” in the context menu of files",
         ["Для файлов с расширениями"] = "For files with the extensions",
         ["Пункт добавляется только для вашей учётной записи Windows, права администратора не нужны, программы по умолчанию для этих файлов не меняются. FsForge появляется и в подменю «Открыть с помощью». В Windows 11 сам пункт находится в разделе «Показать дополнительные параметры». Проводник смотрит только на последнее расширение: файлы .img.xz и .tar.gz получают пункт по расширениям xz и gz."] = "The item is added for your Windows account only: no administrator rights are needed, and the default programs for these files do not change. FsForge also appears in the “Open with” submenu. On Windows 11 the item itself is under “Show more options”. Explorer looks only at the last extension: .img.xz and .tar.gz files get the item through the xz and gz extensions.",
+        ["Экспорт выделенного в _архив tar (.tar.gz)…"] = "Export _selection to a tar archive (.tar.gz)…",
+        ["Экспорт в архив tar…"] = "Export to a tar archive…",
+        ["Экспорт выделенного в архив: {0}"] = "Export the selection to an archive: {0}",
+        ["Экспорт выделенного в архив"] = "Export the selection to an archive",
     };
 }
