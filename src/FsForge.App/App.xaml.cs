@@ -50,7 +50,7 @@ public partial class App : Application
 
         MainWindow? window = null;
         var dialogs = new DialogService(() => window, () => window?.SnackbarHost);
-        _viewModel = new MainViewModel(dialogs, new ShellService(), new UiDispatcher(Dispatcher), store, settings, UpdateService.ForThisProcess(Http), explorerMenu);
+        _viewModel = new MainViewModel(dialogs, new ShellService(), new UiDispatcher(Dispatcher), store, settings, UpdateService.ForThisProcess(Http), explorerMenu, new FlashToolLauncher());
         window = new MainWindow(_viewModel);
         _viewModel.ExitRequested += () => window.Close();
         MainWindow = window;

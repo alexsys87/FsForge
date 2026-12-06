@@ -115,6 +115,11 @@
                     Header="{l:Tr 'Сведения об о_бразе'}"
                     Icon="{ui:SymbolIcon Info24}"
                     InputGestureText="Ctrl+I" />
+                <MenuItem
+                    Command="{Binding WriteWithFlashToolCommand}"
+                    Header="{l:Tr 'Записать на SD-карту или флешку в _FlashTool…'}"
+                    Icon="{ui:SymbolIcon UsbStick24}"
+                    ToolTip="{l:Tr 'Открыть образ в FlashTool для посекторной записи на SD-карту, USB-флешку или диск'}" />
                 <Separator />
                 <MenuItem
                     Click="OnExitClick"

@@ -27,6 +27,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly SettingsStore _store;
     private readonly UpdateService? _updates;
     private readonly IExplorerMenu? _explorerMenu;
+    private readonly IFlashTool? _flashTool;
     private readonly List<ICommand> _commands = new();
     private readonly Stack<string> _back = new(), _forward = new();
     private readonly List<EditSession> _edits = new();
@@ -55,11 +56,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     /// <param name="updates">Checks GitHub for new releases; null turns the update commands off.</param>
     /// <param name="explorerMenu">Adds "Open with FsForge" to the Explorer context menu; null hides the setting.</param>
+    /// <param name="flashTool">Finds and starts FlashTool to write the image to a card or stick; null turns the command off.</param>
     public MainViewModel(IDialogService dialogs, IShellService shell, IUiDispatcher ui, SettingsStore store, AppSettings settings,
-        UpdateService? updates = null, IExplorerMenu? explorerMenu = null)
+        UpdateService? updates = null, IExplorerMenu? explorerMenu = null, IFlashTool? flashTool = null)
     {
         _updates = updates;
         _explorerMenu = explorerMenu;
+        _flashTool = flashTool;
         _dialogs = dialogs;
         _shell = shell;
         _ui = ui;
@@ -108,6 +111,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         CancelCommand = Sync(() => _cts?.Cancel(), () => IsBusy);
         ClearSearchCommand = Sync(() => SearchText = "", () => true);
         AboutCommand = Async(ShowAboutAsync, () => true);
+        WriteWithFlashToolCommand = Async(WriteWithFlashToolAsync, () => Ready && _flashTool is not null && FlashToolSupport.CanWrite(_doc!));
         CheckForUpdatesCommand = Async(() => CheckForUpdatesAsync(), () => !IsBusy && _updates is not null);
 
         RefreshRecent();
@@ -189,6 +193,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand ClearSearchCommand { get; }
     public AsyncRelayCommand AboutCommand { get; }
     public AsyncRelayCommand CheckForUpdatesCommand { get; }
+
+    /// <summary>Opens the image in FlashTool, which writes it to an SD card, USB stick or disk.</summary>
+    public AsyncRelayCommand WriteWithFlashToolCommand { get; }
 
     /// <summary>The program should close (the installer of an update was started). Unsaved changes were already dealt with.</summary>
     public event Action? ExitRequested;
@@ -843,6 +850,56 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     // ----------------------------------------------------------------- save
 
     /// <summary>Saves to the file the image was opened from (or asks for one).</summary>
+    // ------------------------------------------------------------ FlashTool
+
+    /// <summary>
+    /// Hands the file of the image to FlashTool. FlashTool writes what is on disk, so unsaved changes are saved first.
+    /// True when FlashTool was started.
+    /// </summary>
+    public async Task<bool> WriteWithFlashToolAsync()
+    {
+        if (_doc is null || IsBusy || _flashTool is null || !FlashToolSupport.CanWrite(_doc)) return false;
+        string title = L.T("Запись на носитель в FlashTool");
+        string? exe = _flashTool.Find(NullIfEmpty(_settings.FlashToolPath));
+        if (exe is null)
+        {
+            DialogAnswer answer = await _dialogs.AskAsync(L.T("FlashTool не найден"),
+                L.T("FlashTool записывает образы на SD-карты, USB-флешки и диски. Установите его со страницы выпусков на GitHub или укажите, где лежит FlashTool.exe, в настройках (раздел «Запись на носитель»)."),
+                L.T("Открыть страницу загрузки"), L.T("Указать в настройках"));
+            if (answer == DialogAnswer.Primary) TryShell(() => _shell.OpenFile(FlashToolSupport.ReleasesPage.ToString(), null));
+            else if (answer == DialogAnswer.Secondary) ShowSettings();
+            return false;
+        }
+
+        if (IsModified || _doc.FilePath is null)
+        {
+            DialogAnswer answer = await _dialogs.AskAsync(title,
+                L.T("FlashTool записывает файл образа с диска, а в образе есть несохранённые изменения. Сначала сохранить их?"),
+                L.T("Сохранить и открыть в FlashTool"));
+            if (answer != DialogAnswer.Primary || !await SaveAsync()) return false;
+            // Saving may have written another kind of file (Save As): check again.
+            if (_doc is null || _doc.FilePath is null || IsModified || !FlashToolSupport.CanWrite(_doc))
+            {
+                await _dialogs.ShowMessageAsync(title, L.T("Сохранённый файл не является образом для записи на носитель."), MessageKind.Warning);
+                return false;
+            }
+        }
+
+        string image = _doc.FilePath;
+        try
+        {
+            _flashTool.Open(exe, image);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            // Includes "No" in the administrator rights prompt (ERROR_CANCELLED).
+            _dialogs.Notify(L.T("FlashTool не запущен"), ex.Message, MessageKind.Warning);
+            return false;
+        }
+        _dialogs.Notify(title, L.F("{0} открыт в FlashTool. Выберите носитель и запустите запись там.", Path.GetFileName(image)), MessageKind.Info);
+        return true;
+    }
+
     public async Task<bool> SaveAsync()
     {
         if (_doc is null || IsBusy) return false;

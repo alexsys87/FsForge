@@ -22,6 +22,7 @@ internal sealed class FakeDialogs : IDialogService
     public string? PickImageToOpen(string? initialDirectory) => OpenPicks.Dequeue();
     public IReadOnlyList<string> PickFilesToAdd(string? initialDirectory) => FilePicks.Dequeue();
     public string? PickFolder(string title, string? initialDirectory) => FolderPicks.Dequeue();
+    public string? PickExecutable(string title, string? initialPath) => FolderPicks.Dequeue();
     public string? PickSaveFile(string title, string suggestedName, ImageFormat format, string extension, string? initialDirectory, bool diskImage = false)
     {
         LastSuggestedName = suggestedName;
@@ -77,6 +78,15 @@ internal sealed class FakeExplorerMenu : IExplorerMenu
     public IReadOnlyList<string> Registered() => Extensions.ToList();
     public void Register(IReadOnlyList<string> extensions) { Extensions = extensions.ToList(); Registrations++; }
     public void Unregister() { Extensions.Clear(); Removals++; }
+}
+
+/// <summary>Stand-in for FlashTool: "installed" at a path or not, records what it was started with.</summary>
+internal sealed class FakeFlashTool : IFlashTool
+{
+    public string? Installed;
+    public readonly List<(string Exe, string Image)> Started = new();
+    public string? Find(string? configuredPath) => configuredPath ?? Installed;
+    public void Open(string executable, string imagePath) => Started.Add((executable, imagePath));
 }
 
 internal sealed class FakeShell : IShellService
@@ -2268,6 +2278,72 @@ internal static class Program
             Check(await vm.ExportSelectionAsync(new[] { tree.Root }, all, new TarOptions { Compression = ArchiveCompression.Gzip }), "whole-tree selection");
             Check(TarGzNames(all).Contains("./usr/lib/lib29.so") && TarGzNames(all)[0] == "./", "the root as an item gives the whole tree");
             vm.Dispose();
+        });
+
+        await Test("write the image with FlashTool: supported images, saving first, not installed", async () =>
+        {
+            var dialogs = new FakeDialogs();
+            var shell = new FakeShell();
+            var flash = new FakeFlashTool();
+            var store = new SettingsStore(Path.Combine(_dir, "settings-flash.json"));
+            var vm = new MainViewModel(dialogs, shell, new ImmediateDispatcher(), store,
+                new AppSettings { TempDirectory = _dir, KeepBackup = false }, flashTool: flash);
+            vm.SelectionRequested += items => vm.SetSelection(items);
+            Check(!vm.WriteWithFlashToolCommand.CanExecute(null), "nothing open, nothing to write");
+
+            string sqfs = MakeImage("flash.sqfs");
+            Check(await vm.OpenPathAsync(sqfs), "open failed: " + string.Join("; ", dialogs.Messages));
+            Check(vm.WriteWithFlashToolCommand.CanExecute(null), "a SquashFS image can be written");
+
+            // Not installed: offer the download page.
+            dialogs.Answers.Enqueue(DialogAnswer.Primary);
+            Check(!await vm.WriteWithFlashToolAsync() && dialogs.Asked.Last() == "FlashTool не найден", "not found: " + string.Join("; ", dialogs.Asked));
+            Check(shell.Files.Last() == FlashToolSupport.ReleasesPage.ToString() && flash.Started.Count == 0, "the releases page is opened");
+
+            // Installed: the file of the image is handed over.
+            flash.Installed = @"C:\Program Files\FlashTool-net10\FlashTool.exe";
+            Check(await vm.WriteWithFlashToolAsync() && flash.Started.Single() == (flash.Installed, sqfs), "started with the image");
+            Check(dialogs.Notifications.Last().Contains("flash.sqfs"), "a notice names the file");
+
+            // The configured path wins over the installed copy.
+            AppSettings s = vm.Settings.Clone();
+            s.FlashToolPath = @"D:\Tools\FlashTool.exe";
+            vm.ApplySettings(s);
+            Check(await vm.WriteWithFlashToolAsync() && flash.Started.Last().Exe == @"D:\Tools\FlashTool.exe", "configured path");
+
+            // Unsaved changes: saved first, or nothing happens.
+            vm.CurrentPath = "/etc";
+            Select(vm, "Banner");
+            dialogs.Answers.Enqueue(DialogAnswer.Primary);
+            await vm.DeleteCommand.ExecuteAsync();
+            Check(vm.IsModified, "modified");
+            dialogs.Answers.Enqueue(DialogAnswer.Cancel);
+            Check(!await vm.WriteWithFlashToolAsync() && flash.Started.Count == 2 && vm.IsModified, "cancel keeps everything");
+            dialogs.Answers.Enqueue(DialogAnswer.Primary);
+            Check(await vm.WriteWithFlashToolAsync() && !vm.IsModified && flash.Started.Count == 3, "saved, then started: " + string.Join("; ", dialogs.Messages));
+            using (var reopened = ImageDocument.Open(sqfs)) Check(reopened.Tree.Resolve("/etc/Banner") is null, "FlashTool gets the saved file");
+            vm.Dispose();
+
+            // Archives of files are not images of a card.
+            var (tarVm, td, _, _) = NewVm();
+            string tgz = Path.Combine(_dir, "flash.tar.gz");
+            using (var t = new FsTree(0x1ED, 1700000000))
+            {
+                t.CreateFile(t.Root, "a", new MemoryFileData(new byte[10]), 0x1A4, 0, 0, 1700000000);
+                using var fs = new FileStream(tgz, FileMode.Create);
+                ImageDocument.WriteTo(t, fs, new SaveOptions { Format = ImageFormat.Tar });
+            }
+            Check(await tarVm.OpenPathAsync(tgz), "open tar.gz: " + string.Join("; ", td.Messages));
+            Check(!FlashToolSupport.CanWrite(tarVm.Document!), "tar.gz is not written to a card");
+            tarVm.Dispose();
+
+            // A disk image (SD card) is.
+            var (diskVm, dd, _, _) = NewVm();
+            dd.OnDialog = o => o is PartitionChoiceViewModel c && c.Accept();
+            Check(await diskVm.OpenPathAsync(MakeDisk("flash-sd.img.gz", out _)), "open the disk: " + string.Join("; ", dd.Messages));
+            Check(diskVm.Document!.Container is not null && FlashToolSupport.CanWrite(diskVm.Document) && diskVm.WriteWithFlashToolCommand.CanExecute(null) == false,
+                "a disk image can be written (the command needs FlashTool support in the view model)");
+            diskVm.Dispose();
         });
 
         await Test("Explorer context menu: extensions, settings switch, registration", async () =>

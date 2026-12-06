@@ -40,6 +40,13 @@ public sealed class SettingsViewModel : DialogViewModel
             OnPropertyChanged(nameof(Settings));
             OnPropertyChanged(nameof(TempSpaceText));
         });
+        BrowseFlashToolCommand = new RelayCommand(() =>
+        {
+            string? exe = _dialogs.PickExecutable(L.T("Где находится FlashTool.exe"), _settings.FlashToolPath);
+            if (exe is null) return;
+            _settings.FlashToolPath = exe;
+            OnPropertyChanged(nameof(Settings));
+        });
         ClearRecentCommand = new RelayCommand(() =>
         {
             _settings.RecentFiles.Clear();
@@ -55,6 +62,7 @@ public sealed class SettingsViewModel : DialogViewModel
     public RelayCommand ResetCommand { get; }
     public RelayCommand BrowseTempCommand { get; }
     public RelayCommand ClearRecentCommand { get; }
+    public RelayCommand BrowseFlashToolCommand { get; }
     public AppSettings? Result { get; private set; }
 
     /// <summary>The program runs as FsForge.exe and can add itself to the Explorer context menu.</summary>
@@ -227,6 +235,12 @@ public sealed class SettingsViewModel : DialogViewModel
                 return false;
             }
             ExplorerMenuExtensionList = list;
+        }
+        string flashTool = (s.FlashToolPath ?? "").Trim().Trim('"');
+        if (flashTool.Length > 0 && !File.Exists(flashTool) && !File.Exists(Path.Combine(flashTool, "FlashTool.exe")))
+        {
+            Error = L.T("FlashTool.exe не найден по указанному пути. Очистите поле, чтобы программа нашла установленный FlashTool сама.");
+            return false;
         }
         if (s.ReservedPercentInvalid())
         {

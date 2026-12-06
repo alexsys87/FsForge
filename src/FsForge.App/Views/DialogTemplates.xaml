@@ -1379,6 +1379,28 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Style="{StaticResource Section}" Text="{l:Tr 'Запись на носитель'}" />
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <HeaderedContentControl Header="FlashTool.exe" Style="{StaticResource Row}">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:TextBox
+                                Width="300"
+                                PlaceholderText="{l:Tr 'пусто — найти установленный FlashTool'}"
+                                Text="{Binding Settings.FlashToolPath}" />
+                            <ui:Button
+                                Margin="8,0,0,0"
+                                Command="{Binding BrowseFlashToolCommand}"
+                                Content="{l:Tr 'Обзор…'}" />
+                        </StackPanel>
+                    </HeaderedContentControl>
+                    <TextBlock
+                        Margin="0,0,0,8"
+                        Style="{StaticResource Hint}"
+                        Text="{l:Tr 'FlashTool (github.com/alexsys87/FlashTool) посекторно записывает образ на SD-карту, USB-флешку или диск: «Файл → Записать на SD-карту или флешку в FlashTool». Установленный из MSI FlashTool находится сам (папки Program Files\\FlashTool-net10 и FlashTool-net8 или ярлыки в меню «Пуск»); путь нужен для отдельного FlashTool.exe.'}" />
+                </StackPanel>
+            </Border>
+
             <StackPanel Visibility="{Binding ExplorerMenuAvailable, Converter={StaticResource BoolToVisibility}}">
                 <TextBlock Style="{StaticResource Section}" Text="{l:Tr 'Проводник Windows'}" />
                 <Border Style="{StaticResource Card}">

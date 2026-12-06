@@ -32,6 +32,9 @@ public interface IDialogService
 
     string? PickFolder(string title, string? initialDirectory);
 
+    /// <summary>Asks for a program (.exe); null when cancelled.</summary>
+    string? PickExecutable(string title, string? initialPath);
+
     /// <summary>Asks where to save an image of the given format; null when cancelled.</summary>
     /// <param name="diskImage">The file is a whole disk image (partition table and partitions), not a filesystem alone.</param>
     string? PickSaveFile(string title, string suggestedName, ImageFormat format, string extension, string? initialDirectory, bool diskImage = false);
