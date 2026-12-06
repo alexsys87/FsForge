@@ -257,6 +257,27 @@ internal static class Program
         return ms.ToArray();
     }
 
+    /// <summary>Member names of a gzip-compressed tar archive, in order (pax and GNU long-name headers skipped).</summary>
+    private static List<string> TarGzNames(string path)
+    {
+        using var gz = new System.IO.Compression.GZipStream(File.OpenRead(path), System.IO.Compression.CompressionMode.Decompress);
+        var ms = new MemoryStream();
+        gz.CopyTo(ms);
+        byte[] a = ms.ToArray();
+        var names = new List<string>();
+        for (int pos = 0; pos + 512 <= a.Length;)
+        {
+            if (a.AsSpan(pos, 512).IndexOfAnyExcept((byte)0) < 0) break;
+            string Field(int at, int len) => Encoding.UTF8.GetString(a, pos + at, len).TrimEnd('\0', ' ');
+            long size = Convert.ToInt64(Field(124, 12) is { Length: > 0 } o ? o : "0", 8);
+            char type = (char)a[pos + 156];
+            string prefix = Field(345, 155);
+            if (type is not ('x' or 'g' or 'L' or 'K')) names.Add(prefix.Length > 0 ? prefix + "/" + Field(0, 100) : Field(0, 100));
+            pos += 512 + (int)((size + 511) / 512 * 512);
+        }
+        return names;
+    }
+
     private static (MainViewModel Vm, FakeDialogs Dialogs, FakeShell Shell, SettingsStore Store) NewVm()
     {
         var dialogs = new FakeDialogs();
@@ -2193,6 +2214,59 @@ internal static class Program
             using (var r = new StreamReader(vm.Document!.Tree.Resolve("/config.txt")!.Inode.Data!.OpenRead()))
                 Check(r.ReadToEnd() == "dtparam=audio=on\nenable_uart=1\n", "config.txt was not replaced");
             Check(vm.Document.Tree.Resolve("/cmdline.txt") is null && vm.Document.Tree.Resolve("/overlays/Long Overlay Name.dtbo")!.Inode.Size == 5000, "content of the saved partition");
+            vm.Dispose();
+        });
+
+        await Test("export selected files and folders to tar.gz", async () =>
+        {
+            var (vm, d, _, _) = NewVm();
+            Check(await vm.OpenPathAsync(MakeImage("sel.sqfs")), "open failed: " + string.Join("; ", d.Messages));
+            vm.CurrentPath = "/etc";
+            Check(!vm.ExportSelectionCommand.CanExecute(null), "nothing selected, nothing to export");
+            Select(vm, "passwd", "hostname");
+            Check(vm.ExportSelectionCommand.CanExecute(null), "a selection can be exported");
+
+            string tgz = Path.Combine(_dir, "selected.tar.gz");
+            d.OnDialog = o =>
+            {
+                var s = (SaveOptionsViewModel)o;
+                Check(s.FormatLocked && s.IsTar && s.TarCompression == ArchiveCompression.Gzip, "the export dialog is fixed to tar, gzip by default");
+                return s.Accept();
+            };
+            d.SavePicks.Enqueue(tgz);
+            await vm.ExportSelectionCommand.ExecuteAsync();
+            Check(d.LastSuggestedName == "etc.tar.gz", "several items are named after their folder: " + d.LastSuggestedName);
+            List<string> names = TarGzNames(tgz);
+            Check(string.Join(" ", names.OrderBy(n => n, StringComparer.Ordinal)) == "./hostname ./passwd", "only the selected files, under their own names: " + string.Join(" ", names));
+            Check(!vm.IsModified && d.Notifications.Any(n => n.Contains("selected.tar.gz")), "the document is left alone and the archive is reported");
+
+            // One item gives its own name.
+            Select(vm, "hostname");
+            d.SavePicks.Enqueue(null);
+            await vm.ExportSelectionCommand.ExecuteAsync();
+            Check(d.LastSuggestedName == "hostname.tar.gz", "one item is named after itself: " + d.LastSuggestedName);
+
+            // Folders keep their content; items from several folders keep the path from their common parent;
+            // an item inside a selected folder is written once; hard links and attributes survive.
+            FsTree tree = vm.Document!.Tree;
+            string mixed = Path.Combine(_dir, "mixed.tar.gz");
+            var options = new TarOptions { Compression = ArchiveCompression.Gzip };
+            Check(await vm.ExportSelectionAsync(new[] { tree.Resolve("/bin")!, tree.Resolve("/etc/hostname")!, tree.Resolve("/bin/busybox")! }, mixed, options),
+                "export of a mixed selection failed: " + string.Join("; ", d.Messages));
+            names = TarGzNames(mixed);
+            Check(string.Join(" ", names.OrderBy(n => n, StringComparer.Ordinal)) == "./bin/ ./bin/ash ./bin/busybox ./bin/sh ./etc/hostname",
+                "members of a mixed selection: " + string.Join(" ", names));
+            var (back, bd, _, _) = NewVm();
+            Check(await back.OpenPathAsync(mixed), "the archive opens: " + string.Join("; ", bd.Messages));
+            FsTree t = back.Document!.Tree;
+            Check(t.Resolve("/etc/hostname")!.Inode is { Uid: 33, Mode: 0x1A4 } && t.Resolve("/bin/sh")!.Inode.LinkTarget == "busybox", "owner, mode and links survive");
+            Check(ReferenceEquals(t.Resolve("/bin/ash")!.Inode, t.Resolve("/bin/busybox")!.Inode), "a hard link stays a hard link");
+            back.Dispose();
+
+            // Selecting the root folder is the same as exporting the whole image.
+            string all = Path.Combine(_dir, "all.tar.gz");
+            Check(await vm.ExportSelectionAsync(new[] { tree.Root }, all, new TarOptions { Compression = ArchiveCompression.Gzip }), "whole-tree selection");
+            Check(TarGzNames(all).Contains("./usr/lib/lib29.so") && TarGzNames(all)[0] == "./", "the root as an item gives the whole tree");
             vm.Dispose();
         });
 

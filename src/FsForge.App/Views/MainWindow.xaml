@@ -195,6 +195,7 @@
                     Command="{Binding ExportArchiveCommand}"
                     Header="{l:Tr '_Экспорт папки в архив tar (rootfs.tar.gz)…'}"
                     Icon="{ui:SymbolIcon ArrowExport24}" />
+                <MenuItem Command="{Binding ExportSelectionCommand}" Header="{l:Tr 'Экспорт выделенного в _архив tar (.tar.gz)…'}" />
             </MenuItem>
             <MenuItem Header="{l:Tr '_Вид'}">
                 <MenuItem
@@ -522,6 +523,10 @@
                                 Command="{Binding ExtractCommand}"
                                 Header="{l:Tr 'Извлечь…'}"
                                 Icon="{ui:SymbolIcon ArrowDownload24}" />
+                            <MenuItem
+                                Command="{Binding ExportSelectionCommand}"
+                                Header="{l:Tr 'Экспорт в архив tar…'}"
+                                Icon="{ui:SymbolIcon ArrowExport24}" />
                             <MenuItem Command="{Binding ReplaceContentCommand}" Header="{l:Tr 'Заменить содержимое…'}" />
                             <Separator />
                             <MenuItem

@@ -35,11 +35,71 @@ public sealed class TarWriter
         start ??= tree.Root;
         if (!start.IsDirectory) throw new FsException("Only a directory can be exported as an archive.");
 
+        return WriteCore(output, options, start, new[] { start }, options.IncludeRootEntry, progress, ct);
+    }
+
+    /// <summary>
+    /// Writes the given files and folders (folders with everything below them) under their names relative to
+    /// the folder that holds them all, as "tar -c -C parent a b c" does: items of one folder become top-level
+    /// members, items found in several folders keep the path from their common parent. No entry is written for
+    /// that parent. An item inside another selected folder is written once, with that folder.
+    /// </summary>
+    public static IReadOnlyList<string> WriteSelection(FsTree tree, Stream output, TarOptions options, IReadOnlyCollection<FsNode> items,
+        IProgress<ProgressInfo>? progress = null, CancellationToken ct = default)
+    {
+        options.Validate();
+        if (items.Count == 0) throw new FsException("Nothing is selected to export.");
+        List<FsNode> roots = Topmost(items);
+        // The root folder as an item is the same as exporting the whole tree.
+        if (roots.Count == 1 && roots[0].IsRoot) return WriteCore(output, options, tree.Root, roots, options.IncludeRootEntry, progress, ct);
+        return WriteCore(output, options, CommonParent(roots), roots, includeBase: false, progress, ct);
+    }
+
+    /// <summary>The selected items that are not below another selected folder, in the order given, without repeats.</summary>
+    private static List<FsNode> Topmost(IEnumerable<FsNode> items)
+    {
+        var set = new HashSet<FsNode>(items, ReferenceEqualityComparer.Instance);
+        var seen = new HashSet<FsNode>(ReferenceEqualityComparer.Instance);
+        var result = new List<FsNode>();
+        foreach (FsNode node in items)
+        {
+            if (!seen.Add(node)) continue;
+            bool inside = false;
+            for (FsNode? p = node.Parent; p is not null && !inside; p = p.Parent) inside = set.Contains(p);
+            if (!inside) result.Add(node);
+        }
+        return result;
+    }
+
+    /// <summary>The deepest folder that holds every item.</summary>
+    private static FsNode CommonParent(IReadOnlyList<FsNode> roots)
+    {
+        List<FsNode> Chain(FsNode n)
+        {
+            var chain = new List<FsNode>();
+            for (FsNode? p = n.Parent; p is not null; p = p.Parent) chain.Insert(0, p);
+            return chain;
+        }
+        List<FsNode> common = Chain(roots[0]);
+        foreach (FsNode n in roots.Skip(1))
+        {
+            List<FsNode> c = Chain(n);
+            int k = 0;
+            while (k < common.Count && k < c.Count && ReferenceEquals(common[k], c[k])) k++;
+            common.RemoveRange(k, common.Count - k);
+        }
+        if (common.Count == 0) throw new FsException("The selected items do not belong to one tree.");
+        return common[^1];
+    }
+
+    private static IReadOnlyList<string> WriteCore(Stream output, TarOptions options, FsNode baseDir, IReadOnlyList<FsNode> roots, bool includeBase,
+        IProgress<ProgressInfo>? progress, CancellationToken ct)
+    {
         Stream compressed = ArchiveCodec.OpenCompressor(output, options);
         var w = new TarWriter(compressed, options);
         try
         {
-            w.WriteAll(start, progress, ct);
+            w.WriteAll(baseDir, roots, includeBase, progress, ct);
         }
         finally
         {
@@ -50,23 +110,25 @@ public sealed class TarWriter
         return w._warnings;
     }
 
-    private void WriteAll(FsNode start, IProgress<ProgressInfo>? progress, CancellationToken ct)
+    /// <summary>Writes <paramref name="roots"/> and everything below them with paths relative to <paramref name="baseDir"/>.</summary>
+    private void WriteAll(FsNode baseDir, IReadOnlyList<FsNode> roots, bool includeBase, IProgress<ProgressInfo>? progress, CancellationToken ct)
     {
         long total = 0, done = 0;
         var counted = new HashSet<FsInode>(ReferenceEqualityComparer.Instance);
-        foreach (FsNode n in FsTree.Walk(start))
-            if (n.Type == FsNodeType.File && counted.Add(n.Inode)) total += n.Inode.Size;
+        foreach (FsNode root in roots)
+            foreach (FsNode n in FsTree.Walk(root))
+                if (n.Type == FsNodeType.File && counted.Add(n.Inode)) total += n.Inode.Size;
 
         var firstPath = new Dictionary<FsInode, byte[]>(ReferenceEqualityComparer.Instance);
         byte[] buffer = new byte[1 << 17];
 
-        foreach (FsNode node in FsTree.Walk(start))
+        foreach (FsNode node in roots.SelectMany(r => FsTree.Walk(r)))
         {
             ct.ThrowIfCancellationRequested();
-            bool isStart = ReferenceEquals(node, start);
-            if (isStart && !_opt.IncludeRootEntry) continue;
+            bool isBase = ReferenceEquals(node, baseDir);
+            if (isBase && !includeBase) continue;
 
-            byte[] path = MemberPath(node, start);
+            byte[] path = MemberPath(node, baseDir);
             FsInode inode = node.Inode;
 
             if (!node.IsDirectory && inode.LinkCount > 1)

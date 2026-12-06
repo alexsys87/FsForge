@@ -79,6 +79,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AddFolderCommand = Async(AddFolderAsync, () => Ready);
         ImportArchiveCommand = Async(ImportArchiveAsync, () => Ready);
         ExportArchiveCommand = Async(ExportArchiveAsync, () => Ready);
+        ExportSelectionCommand = Async(ExportSelectionAsync, () => Ready && _selection.Count > 0);
         ExtractCommand = Async(ExtractSelectedAsync, () => Ready);
         ExtractAllCommand = Async(ExtractAllAsync, () => Ready);
         NewFolderCommand = Sync(() => CreateItem(NewItemKind.Folder), () => Ready);
@@ -157,6 +158,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand AddFolderCommand { get; }
     public AsyncRelayCommand ImportArchiveCommand { get; }
     public AsyncRelayCommand ExportArchiveCommand { get; }
+
+    /// <summary>The selected files and folders, under their own names, into one tar archive.</summary>
+    public AsyncRelayCommand ExportSelectionCommand { get; }
     public AsyncRelayCommand ExtractCommand { get; }
     public AsyncRelayCommand ExtractAllCommand { get; }
     public RelayCommand NewFolderCommand { get; }
@@ -1351,8 +1355,33 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (path is not null) await ExportArchiveAsync(start, path, vm.Result.Tar);
     }
 
+    private async Task ExportSelectionAsync()
+    {
+        List<FsNode> nodes = _selection.Select(i => i.Node).ToList();
+        if (nodes.Count == 0) return;
+        SaveOptions defaults = _settings.DefaultSaveOptions(_doc!, ImageFormat.Tar);
+        defaults.Tar = _doc!.Tar is null ? _settings.Tar.Clone() : defaults.Tar;
+        string what = nodes.Count == 1 ? nodes[0].Path : Fmt.Plural(nodes.Count, "объект", "объекта", "объектов");
+        var vm = new SaveOptionsViewModel(_doc, defaults, L.F("Экспорт выделенного в архив: {0}", what), lockFormat: true);
+        if (!_dialogs.ShowDialog(vm) || vm.Result is null) return;
+        // One item gives its own name; several give the name of the folder that holds them.
+        FsNode? parent = nodes.Select(n => n.Parent).Distinct().Count() == 1 ? nodes[0].Parent : _current;
+        string baseName = nodes.Count == 1 && !nodes[0].IsRoot ? nodes[0].Name
+            : parent is null || parent.IsRoot ? (_doc.FilePath is null ? "rootfs" : StripExtensions(Path.GetFileName(_doc.FilePath))) : parent.Name;
+        string? path = _dialogs.PickSaveFile(L.T("Экспорт выделенного в архив"), baseName + vm.Extension, ImageFormat.Tar, vm.Extension, NullIfEmpty(_settings.LastSaveDirectory));
+        if (path is not null) await ExportSelectionAsync(nodes, path, vm.Result.Tar);
+    }
+
     /// <summary>Writes a directory of the image as a tar archive without touching the document.</summary>
-    public async Task<bool> ExportArchiveAsync(FsNode start, string path, TarOptions options)
+    public Task<bool> ExportArchiveAsync(FsNode start, string path, TarOptions options) =>
+        WriteArchiveAsync(path, options, (tree, fs, p, ct) => TarWriter.Write(tree, fs, options, start, p, ct));
+
+    /// <summary>Writes the given files and folders as a tar archive (paths from the folder that holds them) without touching the document.</summary>
+    public Task<bool> ExportSelectionAsync(IReadOnlyCollection<FsNode> nodes, string path, TarOptions options) =>
+        WriteArchiveAsync(path, options, (tree, fs, p, ct) => TarWriter.WriteSelection(tree, fs, options, nodes, p, ct));
+
+    private async Task<bool> WriteArchiveAsync(string path, TarOptions options,
+        Func<FsTree, Stream, IProgress<ProgressInfo>, CancellationToken, IReadOnlyList<string>> write)
     {
         if (_doc is null || IsBusy) return false;
         FsTree tree = _doc.Tree;
@@ -1364,7 +1393,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             try
             {
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
-                    warnings = TarWriter.Write(tree, fs, options, start, p, ct);
+                    warnings = write(tree, fs, p, ct);
                 File.Move(tmp, path, overwrite: true);
             }
             catch
