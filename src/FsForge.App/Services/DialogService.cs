@@ -63,6 +63,14 @@ public sealed class DialogService : IDialogService
         return dialog.ShowDialog(_owner()) == true ? dialog.FolderName : null;
     }
 
+    public string? PickExecutable(string title, string? initialPath)
+    {
+        var dialog = new OpenFileDialog { Title = title, Filter = L.T("Программы") + "|*.exe|" + AllFiles, CheckFileExists = true };
+        string? dir = string.IsNullOrWhiteSpace(initialPath) ? null : File.Exists(initialPath) ? Path.GetDirectoryName(initialPath) : initialPath;
+        if (ExistingDirectory(dir) is { } existing) dialog.InitialDirectory = existing;
+        return dialog.ShowDialog(_owner()) == true ? dialog.FileName : null;
+    }
+
     public string? PickSaveFile(string title, string suggestedName, ImageFormat format, string extension, string? initialDirectory, bool diskImage = false)
     {
         string filter = (diskImage ? L.T("Образ диска") + "|*.img;*.img.gz;*.img.xz;*.img.zst;*.img.bz2;*.zip;*.7z;*.bin" : format switch

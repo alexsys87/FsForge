@@ -93,6 +93,10 @@ public sealed class AppSettings
     /// </summary>
     public string ExplorerMenuExtensions { get; set; } = FsForge.Presentation.Services.ExplorerMenuExtensions.DefaultText;
 
+    // ---- FlashTool
+    /// <summary>FlashTool.exe (or its folder) for writing images to SD cards and USB sticks; empty = find the installed copy.</summary>
+    public string FlashToolPath { get; set; } = "";
+
     // ---- opening
     public bool SearchEmbedded { get; set; } = true;
     public bool ShowWarningsAfterOpen { get; set; } = true;
@@ -378,6 +382,7 @@ public sealed class SettingsStore
         s.Ubifs.JournalBytes = 0;
         s.Ubifs.LogLebs = 0;
         s.TextEditor ??= "";
+        s.FlashToolPath = (s.FlashToolPath ?? "").Trim().Trim('"');
         if (FsForge.Presentation.Services.ExplorerMenuExtensions.Parse(s.ExplorerMenuExtensions, out _) is not { } menuExtensions)
             s.ExplorerMenuExtensions = FsForge.Presentation.Services.ExplorerMenuExtensions.DefaultText;
         else
