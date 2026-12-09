@@ -741,6 +741,21 @@ public sealed class ImageInfoViewModel : DialogViewModel
             }.Where(x => x is not null)));
             if (s.MkfsTime > 0) Add(L.T("Создан"), Fmt.Date(s.MkfsTime, settings.UtcTimes));
         }
+        if (doc.Overlay is { } ov)
+        {
+            long free = ov.Ext is { } oe ? oe.FreeBlocks * oe.BlockSize : ov.F2fs is { } of ? Math.Max(0, of.UserBlocks - of.ValidBlocks) * of.BlockSize : 0;
+            Add("Overlay", L.F("{0}, {1}, смещение +0x{2:X} от начала SquashFS, свободно {3}", ov.FormatName, Fmt.Size(ov.Length), ov.Offset, Fmt.Size(free)));
+            Add(L.T("Слой изменений (upper)"), ov.HasUpper
+                ? L.F("{0} записей, из них удалённых (whiteout) {1}, непрозрачных папок {2}", Fmt.Bytes(ov.UpperEntries), Fmt.Bytes(ov.Whiteouts), Fmt.Bytes(ov.OpaqueDirectories))
+                : L.T("нет — устройство ещё ничего не меняло"));
+            if (ov.FsState is { } state)
+                Add(L.T("Состояние overlay"), state switch
+                {
+                    "2" => L.T("готов (.fs_state = 2)"),
+                    "1" => L.T("не настроен до конца (.fs_state = 1) — OpenWrt очистит его при следующей загрузке"),
+                    _ => ".fs_state = " + state,
+                });
+        }
         if (doc.Ext is { } e)
         {
             Add(L.T("Размер ФС"), L.F("{0} ({1} блоков по {2} байт)", Fmt.Size(e.SizeBytes), Fmt.Bytes(e.BlocksCount), e.BlockSize));

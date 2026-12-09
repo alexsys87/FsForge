@@ -427,6 +427,12 @@ android_run
 . "$HERE/verify-firmware.sh"
 fw_run
 
+# --------------------------------------------------- SquashFS + OpenWrt overlay
+# See tests/verify-overlay.sh: overlays made by the kernel's overlayfs read as the kernel shows them; FsForge's edits
+# written into the overlay are mounted by the kernel again; the overlay merged into a SquashFS.
+. "$HERE/verify-overlay.sh"
+ov_run
+
 # ------------------------------------------------------ folders and ACLs
 echo "folders"
 rm -rf hx; $F extract img/xz.sqfs hx 2>out/hx.err && $F pack hx img/w_repacked.sqfs comp=lz4 2>>out/hx.err && $F dump img/w_repacked.sqfs 2>/dev/null | cmp -s - tree.ref \
