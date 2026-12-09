@@ -242,6 +242,17 @@ public sealed class PartItem
 
     private static (string Name, string Content, string Details) Describe(ImagePart part)
     {
+        if (part.Overlay)
+        {
+            // The SquashFS with the overlay behind it, as the device shows them.
+            string content = L.F("SquashFS + overlay {0} (как на устройстве)", part.OverlayFormat == ImageFormat.F2fs ? "F2FS" : "ext4");
+            string details = L.T("Изменения, сделанные на устройстве (overlay за SquashFS), показаны поверх SquashFS; при сохранении они записываются обратно в overlay.");
+            return part.Partition is { } op
+                ? (L.F("Раздел {0}", op.Number), content, PartitionDetails(op) + Environment.NewLine + details)
+                : (L.T("Образ"), content, details);
+        }
+        if (part.Partition is null && part.Volume is null && part.AndroidPart is null && part.FirmwarePart is null)
+            return (L.T("Образ"), "SquashFS", L.T("Только SquashFS, без изменений из overlay."));
         if (part.Partition is { } p) return (L.F("Раздел {0}", p.Number), Fmt.PartitionContent(p), PartitionDetails(p));
         if (part.FirmwarePart is { } f && part.Volume is { } fv)
             return (L.F("{0}: том {1}", f.Name, Fmt.VolumeName(fv)), Fmt.VolumeContent(fv), VolumeDetails(fv));

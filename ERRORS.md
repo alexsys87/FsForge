@@ -466,6 +466,21 @@ FsForge открывает и сохраняет, но ядро x86 или ARM �
 | Предупреждение: `The data that followed the old filesystem in the partition (the writable overlay of the system) was cleared, because the size of the filesystem changed. The device creates a new, empty overlay on first boot.` | OpenWrt: за SquashFS в разделе хранились настройки (overlay); при изменении размера они стёрты. | Ожидаемо: устройство загрузится «как после сброса». Сохраните настройки заранее (в OpenWrt — «Backup»), чтобы восстановить их после прошивки. |
 | Предупреждение: `Less than 1 MiB is left in partition <N> behind the filesystem. An OpenWrt system keeps its settings there; without that room it runs with a temporary overlay in memory.` | После SquashFS почти не осталось места под настройки. | Уменьшите содержимое или выберите более сильное сжатие, иначе настройки не будут сохраняться между перезагрузками. |
 
+### SquashFS + overlay OpenWrt
+
+| Сообщение | Причина | Что делать |
+|---|---|---|
+| `There is no overlay (ext4 or F2FS) behind the SquashFS, where OpenWrt keeps it (at the next 64 KiB boundary).` | Запрошен вид с overlay (`overlay=1`), но за SquashFS нет ext4 или F2FS: образ только что собран, устройство ещё не загружалось или overlay стёрт. | Откройте образ без `overlay=1` — будет показан один SquashFS. |
+| `Only a SquashFS in a partition of a disk image, or at the start of a file, can carry an overlay.` | `overlay=1` для SquashFS внутри прошивки, тома UBI или найденного поиском по смещению. | Уберите `overlay=1`. Для NAND (том `rootfs_data` UBI) и NOR (JFFS2) слой открывается отдельно как том или часть прошивки. |
+| Предупреждение: `The overlay behind the SquashFS could not be read (<текст>). Only the SquashFS is shown.` | За SquashFS лежит ext4 или F2FS, но он повреждён или обрезан. | Показан SquashFS как он прошит. Если нужны настройки, снимите дамп раздела заново целиком. |
+| Предупреждение: `Overlay: <текст>` | Предупреждение чтения ext4 или F2FS самого overlay, например, о незавершённом журнале (дамп снят с работающего устройства — журнал применён при чтении). | Обычно ничего: показано состояние после восстановления журнала. |
+| Предупреждение: `The overlay is marked as not fully set up (.fs_state is 1): OpenWrt clears it on the next boot.` | Устройство не завершило первую настройку overlay; `libfstools` при следующей загрузке удалит его содержимое. | Если изменения нужны, влейте их в SquashFS («Влить изменения из overlay в SquashFS…», `mergeoverlay=1`). |
+| Предупреждение: `The overlay holds an 'upper' that is not a folder: only the SquashFS is shown.` | В корне overlay `upper` — файл, а не папка; overlayfs такой слой не смонтирует. | Ничего: показан SquashFS. |
+| Предупреждение: `The overlay has renamed folders (overlayfs redirect_dir). …` / `The overlay has files with copied-up attributes only (overlayfs metacopy). …` | Устройство монтировало overlayfs с `redirect_dir=on` или `metacopy=on`. | Ничего: файлы показаны как на устройстве; при сохранении такие папки и файлы записываются в overlay целиком. |
+| `The changes do not fit into the overlay (<размер>). Remove some files, or save with the overlay merged into the SquashFS.` | Изменения больше, чем вмещает overlay. Размер overlay не меняется, чтобы не сдвигать остальное содержимое раздела. | Удалите лишнее или влейте overlay в SquashFS. |
+| `The SquashFS or the data in front of it differs from the source, although only the overlay was to be written.` | Проверка после записи: при записи изменений в overlay SquashFS обязан остаться байт в байт. Не должно происходить. | Исходный файл не изменён. Сообщите об ошибке. |
+| Предупреждение: `The content of the overlay (the changes made on the device) is now part of the SquashFS, and the overlay was cleared: the device creates a new, empty overlay on first boot.` (в образе диска) или `… Behind it the file is filled with zeros up to its old size, so that the device creates a new, empty overlay on first boot.` (в файле раздела) | Overlay влит в новый SquashFS («Влить изменения…», `mergeoverlay=1`). | Ожидаемо: изменения устройства теперь в SquashFS, а при загрузке будет создан пустой overlay. |
+
 ### Запись ext2 / ext3 / ext4
 
 | Сообщение | Причина | Что делать |

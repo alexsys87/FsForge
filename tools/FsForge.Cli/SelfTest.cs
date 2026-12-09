@@ -87,6 +87,7 @@ internal static partial class SelfTest
             Test("edited folder is packed with the edits", () => HostEdits(tree));
             Test("images wrapped in gzip, xz, zstd and bzip2 open transparently", () => CompressedImages(tree, reference));
             DiskTests(tree, reference);
+            OverlayTests();
             JournalTests();
             UbifsTests(tree, reference);
             Jffs2Tests();
@@ -119,6 +120,8 @@ internal static partial class SelfTest
 
     private static void Test(string name, Action body)
     {
+        // FSFORGE_SELFTEST_ONLY=<text> runs only the tests whose name contains the text.
+        if (Environment.GetEnvironmentVariable("FSFORGE_SELFTEST_ONLY") is { Length: > 0 } only && !name.Contains(only, StringComparison.OrdinalIgnoreCase)) return;
         var sw = Stopwatch.StartNew();
         try
         {

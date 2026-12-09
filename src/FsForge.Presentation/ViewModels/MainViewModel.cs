@@ -502,6 +502,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         string name = _doc.FilePath is null ? L.T("Новый образ") : Path.GetFileName(_doc.FilePath);
         Title = $"{name}{(_doc.IsModified ? " •" : "")} — FsForge";
         string info = _doc.FormatName;
+        if (_doc.Overlay is { } ov) info += L.F(" + overlay {0} (как на устройстве)", ov.FormatName);
         if (_doc.SquashFs is { } s) info += L.F(" · {0} · блок {1}", s.Compression.ToString().ToLowerInvariant(), Fmt.Size(s.BlockSize));
         if (_doc.Ext is { } e) info += L.F(" · {0} · свободно {1}", Fmt.Size(e.SizeBytes), Fmt.Size(e.FreeBlocks * e.BlockSize));
         if (_doc.Ubifs is { } u) info += L.F(" · {0} · блок стирания {1}", u.DefaultCompression.ToString().ToLowerInvariant(), Fmt.Size(u.LebSize));

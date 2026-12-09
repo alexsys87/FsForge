@@ -492,6 +492,25 @@
                 </Border>
             </StackPanel>
 
+            <!--  The overlay behind a SquashFS (changes made on an OpenWrt device)  -->
+            <StackPanel Visibility="{Binding ShowOverlayOptions, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock Style="{StaticResource Section}" Text="Overlay" />
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <HeaderedContentControl
+                            Header="{l:Tr 'Влить изменения из overlay в SquashFS и очистить overlay'}"
+                            IsEnabled="{Binding CanChooseOverlay}"
+                            Style="{StaticResource Row}">
+                            <ui:ToggleSwitch IsChecked="{Binding MergeOverlay}" />
+                        </HeaderedContentControl>
+                        <TextBlock
+                            Margin="0,0,0,8"
+                            Style="{StaticResource Hint}"
+                            Text="{Binding OverlayNote}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
             <!--  UBIFS  -->
             <StackPanel Visibility="{Binding IsUbifs, Converter={StaticResource BoolToVisibility}}">
                 <TextBlock Style="{StaticResource Section}" Text="UBIFS" />

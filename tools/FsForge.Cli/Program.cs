@@ -40,6 +40,12 @@ internal static class Program
         (.squashfs, .erofs, .cramfs, .romfs, .ext4, .tar...) or container=0 is given. Output names ending in .gz, .xz, .zst
         or .bz2 are compressed; .zip and .7z make an archive holding the image (as FlashTool writes them).
 
+        A SquashFS root partition of an OpenWrt system that was in use carries an overlay 64 KiB behind its end
+        (ext4 or F2FS, the changes made on the device). It is shown merged over the SquashFS, as overlayfs shows it
+        on the device; overlay=0 shows the SquashFS alone, overlay=1 insists on the overlay. Saving writes the
+        changes into the overlay (whiteouts for deleted files, opaque folders) and keeps the SquashFS byte for
+        byte; mergeoverlay=1 writes the merged content into a new SquashFS and clears the overlay instead.
+
         Images packed with gzip, xz, zstd or bzip2 (also several streams in a row: pigz, pbzip2, pzstd) and images
         inside zip or 7z archives are unpacked to a temporary file first. An archive with several files is opened
         at its image; add entry=<name> to pick another file. Saving into the same archive keeps the image's name
@@ -110,8 +116,11 @@ internal static class Program
     /// <summary>File of a zip or 7z archive requested with entry=NAME on the command line; null when the archive should decide.</summary>
     private static string? _entry;
 
+    /// <summary>overlay=1 or 0 on the command line: show the overlay behind a SquashFS merged over it, or the SquashFS alone.</summary>
+    private static bool? _overlay;
+
     private static ImageDocument OpenImage(string path, bool searchEmbedded = true) =>
-        ImageDocument.Open(path, searchEmbedded: searchEmbedded, partition: _partition, volume: _volume, archiveEntry: _entry);
+        ImageDocument.Open(path, searchEmbedded: searchEmbedded, partition: _partition, volume: _volume, archiveEntry: _entry, overlay: _overlay);
 
     private static int Main(string[] args)
     {
@@ -139,6 +148,11 @@ internal static class Program
                 if (entry.Length == 6) throw new FsException($"Invalid option '{entry}'.");
                 _entry = entry[6..];
                 args = args.Where(x => !ReferenceEquals(x, entry)).ToArray();
+            }
+            if (Array.Find(args, x => x.StartsWith("overlay=", StringComparison.OrdinalIgnoreCase)) is { } ov && args[0] != "pack")
+            {
+                _overlay = ov[8..] switch { "1" => true, "0" => false, _ => throw new FsException($"Invalid option '{ov}' (expected overlay=0 or overlay=1).") };
+                args = args.Where(x => !ReferenceEquals(x, ov)).ToArray();
             }
             switch (args[0])
             {
@@ -207,6 +221,9 @@ internal static class Program
         Console.WriteLine($"File:        {doc.FilePath}");
         Console.WriteLine($"Format:      {doc.FormatName}");
         Console.WriteLine($"File size:   {doc.FileSize}");
+        if (doc.Overlay is { } ov)
+            Console.WriteLine($"Overlay:     {ov.FormatName} at +0x{ov.Offset:X} ({ov.Length} bytes), {(ov.HasUpper ? $"{ov.UpperEntries} upper entries, {ov.Whiteouts} whiteouts, {ov.OpaqueDirectories} opaque folders" : "no upper folder")}" +
+                              $"{(ov.FsState is null ? "" : $", .fs_state {ov.FsState}")}");
         if (doc.SquashFs is { } s)
         {
             Console.WriteLine($"Compression: {s.Compression}, block {s.BlockSize}");
@@ -465,6 +482,7 @@ internal static class Program
             switch (key.ToLowerInvariant())
             {
                 case "format" or "verify" or "container" or "ubi": break;
+                case "mergeoverlay": s.MergeOverlay = value != "0"; break;
                 case "threads": s.SquashFs.Threads = s.Tar.Threads = s.Erofs.Threads = s.Cpio.Threads = s.Cramfs.Threads = int.Parse(value); break;
                 case "comp":
                     if (s.Format == ImageFormat.Tar) s.Tar.Compression = Enum.Parse<ArchiveCompression>(value, true);

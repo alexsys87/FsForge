@@ -2227,6 +2227,76 @@ internal static class Program
             vm.Dispose();
         });
 
+        await Test("OpenWrt overlay: SquashFS + ext4 shown as the device sees it, saved into the overlay, merged on request", async () =>
+        {
+            var (vm, d, _, _) = NewVm();
+            // A file holding the root partition of a used OpenWrt system: SquashFS, then ext4 at the next 64 KiB boundary.
+            using var lower = new FsTree(0x1ED, 1700000000);
+            FsNode config = lower.EnsureDirectory("/etc/config", 0x1ED, 0, 0, 1700000000);
+            lower.CreateFile(config, "network", new MemoryFileData(Encoding.ASCII.GetBytes("lan\n")), 0x1A4, 0, 0, 1700000000);
+            lower.CreateFile(config, "dropbear", new MemoryFileData(Encoding.ASCII.GetBytes("ssh\n")), 0x1A4, 0, 0, 1700000000);
+            using var data = new FsTree(0x1ED, 1700001000);
+            FsNode up = data.EnsureDirectory("/upper/etc/config", 0x1ED, 0, 0, 1700001000);
+            data.CreateDirectory(data.Root, "work", 0x1ED, 0, 0, 1700001000);
+            data.CreateSymlink(data.Root, ".fs_state", "2", 0, 0, 1700001000);
+            data.CreateFile(up, "network", new MemoryFileData(Encoding.ASCII.GetBytes("wan\n")), 0x1A4, 0, 0, 1700001000);
+            data.CreateSpecial(up, "dropbear", FsNodeType.CharDevice, 0, 0, 0, 0, 0, 1700001000);
+            var sq = new MemoryStream();
+            ImageDocument.WriteTo(lower, sq, new SaveOptions { Format = ImageFormat.SquashFs });
+            var ext = new MemoryStream();
+            ImageDocument.WriteTo(data, ext, new SaveOptions { Format = ImageFormat.Ext, Ext = new Core.Ext.ExtOptions { SizeBytes = 8 << 20, Label = "rootfs_data" } });
+            long at = (sq.Length + 0xFFFF) / 0x10000 * 0x10000;
+            byte[] part = new byte[at + ext.Length];
+            sq.ToArray().CopyTo(part, 0);
+            ext.ToArray().CopyTo(part, at);
+            string path = Path.Combine(_dir, "rootfs_data.bin");
+            File.WriteAllBytes(path, part);
+
+            Check(await vm.OpenPathAsync(path), "open failed: " + string.Join("; ", d.Messages));
+            Check(vm.Document is { Format: ImageFormat.SquashFs, Overlay: { Format: ImageFormat.Ext, Whiteouts: 1 } }, "the overlay was not opened");
+            Check(vm.DocumentInfo.StartsWith("SquashFS + overlay ext4 (как на устройстве)"), "status line: " + vm.DocumentInfo);
+            Check(!vm.IsInfoOpen, "the overlay must open without warnings: " + vm.InfoMessage);
+            vm.CurrentPath = "/etc/config";
+            Check(vm.Items.Select(i => i.Name).SequenceEqual(new[] { "network" }), "the merged folder: " + string.Join(", ", vm.Items.Select(i => i.Name)));
+            Check(vm.Parts.Select(p => p.Text).SequenceEqual(new[] { "Образ · SquashFS", "Образ · SquashFS + overlay ext4 (как на устройстве)" }) && vm.CurrentPart!.Part.Overlay,
+                "parts: " + string.Join(", ", vm.Parts.Select(p => p.Text)));
+
+            bool infoShown = false;
+            d.OnDialog = o => infoShown = o is ImageInfoViewModel i && i.Rows.Any(r => r.Label == "Overlay" && r.Value.StartsWith("ext4, 8 МБ"))
+                                                                    && i.Rows.Any(r => r.Label == "Слой изменений (upper)" && r.Value.Contains("удалённых (whiteout) 1"))
+                                                                    && i.Rows.Any(r => r.Label == "Состояние overlay" && r.Value == "готов (.fs_state = 2)");
+            vm.ImageInfoCommand.Execute(null);
+            Check(infoShown, "image information of the overlay");
+
+            // The save dialog offers to keep the SquashFS (default) or to merge the overlay into it.
+            d.OnDialog = o =>
+            {
+                var s = (SaveOptionsViewModel)o;
+                Check(s.ShowOverlayOptions && s.CanChooseOverlay && !s.MergeOverlay && s.OverlayNote.StartsWith("SquashFS остаётся без изменений"), "overlay in the save dialog: " + s.OverlayNote);
+                s.MergeOverlay = true;
+                Check(s.OverlayNote.StartsWith("Всё, что видит устройство"), "merged overlay note: " + s.OverlayNote);
+                s.Format = SaveFormat.Ext4;
+                Check(!s.CanChooseOverlay && s.OverlayNote.StartsWith("Будет записано то, что видит устройство"), "another format: " + s.OverlayNote);
+                return false;
+            };
+            Check(!await vm.SaveAsAsync(), "a cancelled save dialog saved");
+
+            // Ctrl+S: a deleted file becomes a whiteout in the overlay, the SquashFS stays.
+            Select(vm, "network");
+            d.Answers.Enqueue(DialogAnswer.Primary);
+            await vm.DeleteCommand.ExecuteAsync();
+            d.OnDialog = o => throw new InvalidOperationException("unexpected dialog on save: " + o.GetType().Name);
+            Check(await vm.SaveAsync(), "save failed: " + string.Join("; ", d.Messages));
+            byte[] after = File.ReadAllBytes(path);
+            Check(after.Length == part.Length && after.AsSpan(0, (int)at).SequenceEqual(part.AsSpan(0, (int)at)), "the SquashFS changed");
+            Check(vm.Document is { Overlay.Whiteouts: 2 } && vm.Items.Count == 0 && !vm.IsModified, "the saved overlay: " + vm.DocumentInfo);
+
+            // The SquashFS alone, without closing the file.
+            Check(await vm.SwitchPartAsync(vm.Parts[0]), "switching to the SquashFS alone failed: " + string.Join("; ", d.Messages));
+            Check(vm.Document is { Overlay: null } && vm.Document.Tree.Resolve("/etc/config/dropbear") is not null && !vm.CurrentPart!.Part.Overlay, "the SquashFS alone");
+            vm.Dispose();
+        });
+
         await Test("export selected files and folders to tar.gz", async () =>
         {
             var (vm, d, _, _) = NewVm();

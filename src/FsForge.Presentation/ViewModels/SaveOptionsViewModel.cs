@@ -469,6 +469,39 @@ public sealed class SaveOptionsViewModel : DialogViewModel
         }
     }
 
+    /// <summary>The image is a SquashFS shown with the overlay behind it (changes made on an OpenWrt device).</summary>
+    public bool ShowOverlayOptions => _doc.Overlay is not null && !FormatLocked;
+
+    /// <summary>The overlay choice applies: SquashFS written back into the file it came from.</summary>
+    public bool CanChooseOverlay => IsSquash && _o.KeepContainer && !_o.NewUbi;
+
+    /// <summary>Write the merged content into a new SquashFS and clear the overlay, instead of writing the changes into the overlay.</summary>
+    public bool MergeOverlay
+    {
+        get => _o.MergeOverlay;
+        set
+        {
+            if (_o.MergeOverlay == value) return;
+            _o.MergeOverlay = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(OverlayNote));
+        }
+    }
+
+    public string OverlayNote
+    {
+        get
+        {
+            if (_doc.Overlay is not { } ov) return "";
+            if (!CanChooseOverlay)
+                return L.T("Будет записано то, что видит устройство: SquashFS вместе с изменениями из overlay, одной файловой системой.");
+            return _o.MergeOverlay
+                ? L.T("Всё, что видит устройство, записывается в новый SquashFS, а overlay очищается: при первой загрузке устройство создаст пустой overlay, как после сброса настроек.")
+                : L.F("SquashFS остаётся без изменений байт в байт. Изменения записываются в overlay {0} ({1}): изменённые и новые файлы — в папку upper, удалённые — как whiteout, заменённые папки помечаются непрозрачными (opaque), как это делает overlayfs.",
+                    ov.FormatName, Fmt.Size(ov.Length));
+        }
+    }
+
     /// <summary>How the ext size choices are read when the filesystem goes into a partition.</summary>
     public string ExtSizeNote => WritesDisk && _doc.Container is { } disk
         ? L.F("В образе диска «минимальный» означает размер раздела ({0}): файловая система занимает раздел целиком.", Fmt.Size(disk.Partition.Length))
@@ -481,7 +514,7 @@ public sealed class SaveOptionsViewModel : DialogViewModel
         foreach (string p in new[] { nameof(WritesDisk), nameof(ContainerNote), nameof(ExtSizeNote), nameof(HasExtSizeNote), nameof(WritesUbi), nameof(ShowNewUbi),
                      nameof(ShowUbiOptions), nameof(CanEditUbifsGeometry), nameof(UbifsGeometryNote), nameof(Extension),
                      nameof(FatSizeEditable), nameof(FatSizeNote), nameof(HasFatSizeNote), nameof(ExFatSizeEditable), nameof(ExFatSizeNote),
-                     nameof(F2fsSizeEditable), nameof(F2fsSizeNote) }) OnPropertyChanged(p);
+                     nameof(F2fsSizeEditable), nameof(F2fsSizeNote), nameof(CanChooseOverlay), nameof(OverlayNote) }) OnPropertyChanged(p);
     }
 
     public bool FormatLocked { get; }

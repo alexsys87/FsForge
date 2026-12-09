@@ -100,6 +100,13 @@ public sealed class SaveOptions
     /// <summary>Keep the previous version of an overwritten file as "name.bak".</summary>
     public bool KeepBackup { get; set; }
 
+    /// <summary>
+    /// For a SquashFS shown together with its overlay (<see cref="ImageDocument.Overlay"/>): write the merged
+    /// content into a new SquashFS and clear the overlay, instead of writing the changes into the overlay and
+    /// keeping the SquashFS as it is.
+    /// </summary>
+    public bool MergeOverlay { get; set; }
+
     /// <summary>Folder for temporary data; null means the system temporary folder.</summary>
     public string? TempDirectory { get; set; }
 
@@ -123,6 +130,7 @@ public sealed class SaveOptions
         Verify = Verify,
         KeepContainer = KeepContainer,
         KeepBackup = KeepBackup,
+        MergeOverlay = MergeOverlay,
         TempDirectory = TempDirectory,
     };
 }
@@ -166,6 +174,12 @@ public sealed class ImagePart
     /// <summary>This is the part the document was opened from.</summary>
     public bool IsCurrent { get; }
 
+    /// <summary>The SquashFS of the part together with the overlay behind it, as the device sees them.</summary>
+    public bool Overlay { get; internal init; }
+
+    /// <summary>The format of that overlay (ext4 or F2FS) when <see cref="Overlay"/> is set.</summary>
+    public ImageFormat? OverlayFormat { get; internal init; }
+
     /// <summary>What <see cref="ImageDocument.Open"/> takes to open this part: the partition number (0 when the file has no partition table)...</summary>
     public int PartitionNumber { get; }
 
@@ -173,7 +187,8 @@ public sealed class ImagePart
     public string? VolumeName { get; }
 
     /// <summary>Identifies the part in another document opened from the same file (after a save, for example).</summary>
-    public string Key => VolumeName is null ? PartitionNumber.ToString(System.Globalization.CultureInfo.InvariantCulture) : "vol:" + VolumeName;
+    public string Key => (VolumeName is null ? PartitionNumber.ToString(System.Globalization.CultureInfo.InvariantCulture) : "vol:" + VolumeName)
+                         + (Overlay ? "+overlay" : "");
 
     public override string ToString() => Key;
 }
@@ -190,6 +205,11 @@ public sealed class ImageDocument : IDisposable
     private SharedBlockSource? _whole;
     private bool _searchEmbedded;
     private List<ImagePart>? _parts;
+
+    // The SquashFS and its overlay behind the merged tree; null when the document shows one filesystem.
+    private OverlayLayers? _layers;
+    // Where the SquashFS lies in the unpacked file, when it may carry an overlay that is not shown.
+    private (long Offset, long Length)? _overlayArea;
 
     private ImageDocument(FsTree tree, ImageFormat format, string? path)
     {
@@ -232,6 +252,13 @@ public sealed class ImageDocument : IDisposable
     /// firmware again with only that part replaced, unless the options ask for the filesystem alone.
     /// </summary>
     public FirmwareContainer? Firmware { get; private init; }
+
+    /// <summary>
+    /// The overlay that is shown merged over the SquashFS, as overlayfs on the device shows it (OpenWrt keeps its
+    /// changes in an ext4 or F2FS filesystem 64 KiB behind the end of the SquashFS); null when the SquashFS is shown alone.
+    /// Saving writes the changes into the overlay and keeps the SquashFS, unless <see cref="SaveOptions.MergeOverlay"/>.
+    /// </summary>
+    public OverlayInfo? Overlay => _layers?.Info;
 
     /// <summary>
     /// Offset of the filesystem inside the (unpacked) file: the start of its partition, or the place
@@ -517,7 +544,7 @@ public sealed class ImageDocument : IDisposable
         string? volume = null, Func<UbiImage, UbiVolumeInfo?>? chooseVolume = null,
         Func<AndroidImage, AndroidPart?>? chooseAndroidPart = null,
         string? archiveEntry = null, Func<ImageArchive, ArchiveEntry?>? chooseArchiveEntry = null,
-        Func<FirmwareImage, FirmwarePart?>? chooseFirmwarePart = null)
+        Func<FirmwareImage, FirmwarePart?>? chooseFirmwarePart = null, bool? overlay = null)
     {
         path = Path.GetFullPath(path);
         FileBlockSource file;
@@ -563,7 +590,7 @@ public sealed class ImageDocument : IDisposable
 
         var whole = new SharedBlockSource(unpacked);
         return OpenUnpacked(path, file.Length, whole, whole.Share(), outer, archive, searchEmbedded, tempDirectory, progress, ct,
-            partition, choosePartition, volume, chooseVolume, chooseAndroidPart, chooseFirmwarePart);
+            partition, choosePartition, volume, chooseVolume, chooseAndroidPart, chooseFirmwarePart, overlay);
     }
 
     /// <summary>
@@ -575,7 +602,7 @@ public sealed class ImageDocument : IDisposable
         IProgress<ProgressInfo>? progress, CancellationToken ct,
         int partition, Func<PartitionTable, PartitionInfo?>? choosePartition,
         string? volume, Func<UbiImage, UbiVolumeInfo?>? chooseVolume,
-        Func<AndroidImage, AndroidPart?>? chooseAndroidPart, Func<FirmwareImage, FirmwarePart?>? chooseFirmwarePart)
+        Func<AndroidImage, AndroidPart?>? chooseAndroidPart, Func<FirmwareImage, FirmwarePart?>? chooseFirmwarePart, bool? overlay = null)
     {
         // "src" is the whole (unpacked) file and is what gets closed on failure; "fs" is the filesystem in it.
         // A firmware part unpacked into a temporary file; the reader takes it over, a failure deletes it.
@@ -693,12 +720,38 @@ public sealed class ImageDocument : IDisposable
                 SquashFsReader r = SquashFsReader.Open(fs);
                 FsTree tree = r.ReadTree(progress, ct);
                 tree.AttachResource(r);
-                doc = new ImageDocument(tree, ImageFormat.SquashFs, path)
+
+                // An OpenWrt system keeps its changes in an overlay behind the SquashFS: in the partition of a disk
+                // image, or in a file that holds the partition alone.
+                bool overlayPlace = container is not null || offset == 0 && ubi is null && android is null && firmware is null && !sparse;
+                if (overlay == true && !overlayPlace)
+                    throw new FsException("Only a SquashFS in a partition of a disk image, or at the start of a file, can carry an overlay.");
+                var overlayWarnings = new List<string>();
+                OverlayLayers? layers = null;
+                if (overlayPlace && overlay != false)
+                {
+                    try
+                    {
+                        layers = OverlayLayers.Open(fs, tree, overlayWarnings, progress, ct);
+                    }
+                    catch (Exception ex) when (overlay is null && ex is FsException or IndexOutOfRangeException or ArgumentException or OverflowException
+                                                   or InvalidDataException or EndOfStreamException or KeyNotFoundException or InvalidOperationException)
+                    {
+                        overlayWarnings.Clear();
+                        overlayWarnings.Add($"The overlay behind the SquashFS could not be read ({ex.Message}). Only the SquashFS is shown.");
+                    }
+                    if (overlay == true && layers is null)
+                        throw new FsException("There is no overlay (ext4 or F2FS) behind the SquashFS, where OpenWrt keeps it (at the next 64 KiB boundary).");
+                }
+                doc = new ImageDocument(layers?.Merged ?? tree, ImageFormat.SquashFs, path)
                 {
                     SquashFs = r.Info, EmbeddedOffset = offset, AndroidSparse = sparse, FileSize = fileSize,
                     OuterCompression = outer, Archive = archive, Container = container, Ubi = ubi, Android = android, Firmware = firmware,
                 };
+                doc._layers = layers;
+                if (overlayPlace) doc._overlayArea = (offset, fs.Length);
                 doc._warnings.AddRange(r.Warnings);
+                doc._warnings.AddRange(overlayWarnings);
                 if (r.Info.Compression is SquashCompression.Lzo or SquashCompression.Lzma)
                     doc._warnings.Add($"The image is compressed with {r.Info.Compression.ToString().ToUpperInvariant()}, which can be read but not written. " +
                                       $"Saving uses {SquashFsOptions.FromInfo(r.Info).Compression.ToString().ToLowerInvariant()} unless another method is chosen.");
@@ -872,7 +925,21 @@ public sealed class ImageDocument : IDisposable
         if (Container is { } disk)
         {
             foreach (PartitionInfo p in disk.Table.Partitions)
-                list.Add(new ImagePart(p.Number, null, p.IsEditable, ReferenceEquals(p, disk.Partition)) { Partition = p });
+            {
+                bool current = ReferenceEquals(p, disk.Partition);
+                list.Add(new ImagePart(p.Number, null, p.IsEditable, current && _layers is null) { Partition = p });
+                // The SquashFS of the partition with the overlay behind it, as the device sees them.
+                ImageFormat? overlay = current && _layers is not null ? _layers.Info.Format
+                    : p.Content == PartitionContent.SquashFs ? ProbeOverlay(disk.Disk, p.Offset, p.StoredLength) : null;
+                if (overlay is not null)
+                    list.Add(new ImagePart(p.Number, null, true, current && _layers is not null) { Partition = p, Overlay = true, OverlayFormat = overlay });
+            }
+        }
+        else if (_overlayArea is { } area && (_layers?.Info.Format ?? ProbeWhole(area.Offset, area.Length)) is { } overlayFormat)
+        {
+            // A file that holds the partition alone: the SquashFS by itself, or with its overlay.
+            list.Add(new ImagePart(0, null, true, _layers is null));
+            list.Add(new ImagePart(0, null, true, _layers is not null) { Overlay = true, OverlayFormat = overlayFormat });
         }
         else if (Android is { } android)
         {
@@ -906,6 +973,26 @@ public sealed class ImageDocument : IDisposable
         return list.Count > 1 ? list : new List<ImagePart>();
     }
 
+    private static ImageFormat? ProbeOverlay(IBlockSource source, long offset, long length)
+    {
+        try
+        {
+            using var window = new SubBlockSource(source, offset, length, ownsInner: false);
+            return OverlayLayers.Probe(window)?.Format;
+        }
+        catch (Exception ex) when (ex is FsException or IOException)
+        {
+            return null;
+        }
+    }
+
+    private ImageFormat? ProbeWhole(long offset, long length)
+    {
+        if (_whole is null) return null;
+        using IBlockSource whole = _whole.Share();
+        return ProbeOverlay(whole, offset, length);
+    }
+
     /// <summary>The name a part is found by: its own, or its index when another part has the same name.</summary>
     private static string PartName(IEnumerable<string> names, string name, int index) =>
         name.Length > 0 && !name.Contains(':') && names.Count(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) == 1
@@ -927,7 +1014,8 @@ public sealed class ImageDocument : IDisposable
         if (!part.CanOpen)
             throw new FsException($"'{part.Key}' holds no filesystem or archive this program reads and cannot be opened.");
         return OpenUnpacked(FilePath, FileSize, _whole, _whole.Share(), OuterCompression, Archive, _searchEmbedded, tempDirectory, progress, ct,
-            part.PartitionNumber, null, part.VolumeName, chooseVolume, null, null);
+            part.PartitionNumber, null, part.VolumeName, chooseVolume, null, null,
+            overlay: part.Overlay);
     }
 
     /// <summary>Selects the partition of a disk image to open; null when none of them can be edited.</summary>
@@ -1390,6 +1478,13 @@ public sealed class ImageDocument : IDisposable
         Ubi is not null && WritesContainer(options) ||
         Container is null && options.NewUbi && options.Format is ImageFormat.Ubifs or ImageFormat.SquashFs;
 
+    /// <summary>
+    /// True when saving with these options writes the changes into the overlay (<see cref="Overlay"/>) and keeps the
+    /// SquashFS byte for byte; false when the merged content is written as one filesystem.
+    /// </summary>
+    public bool WritesOverlay(SaveOptions options) =>
+        _layers is not null && options.KeepContainer && !options.MergeOverlay && !options.NewUbi && options.Format == ImageFormat.SquashFs;
+
     /// <summary>Writes a tree to a stream in the selected format; returns the writer's warnings.</summary>
     public static IReadOnlyList<string> WriteTo(FsTree tree, Stream output, SaveOptions options,
         IProgress<ProgressInfo>? progress = null, CancellationToken ct = default) => options.Format switch
@@ -1442,6 +1537,9 @@ public sealed class ImageDocument : IDisposable
             if (!samePath) EnsureNotLocked(path);
         }
 
+        bool overlayOut = WritesOverlay(options);
+        // What the saved file is opened with again: the overlay as before, or the SquashFS alone when it was shown alone.
+        bool? reopenOverlay = overlayOut ? true : _layers is null && _overlayArea is not null ? false : null;
         DiskContainer? container = WritesContainer(options) ? Container : null;
         AndroidContainer? android = WritesContainer(options) ? Android : null;
         FirmwareContainer? firmwareOut = WritesFirmware(options) ? Firmware : null;
@@ -1466,21 +1564,35 @@ public sealed class ImageDocument : IDisposable
             if (outer != ArchiveCompression.None) raw = NewTempFile(options.TempDirectory);
             using (var fs = new FileStream(raw, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, 1 << 20))
             {
-                if (container is not null) WriteDisk(fs, container, options, warnings, progress, ct);
+                if (overlayOut) WriteOverlay(fs, warnings, progress, ct);
+                else if (container is not null) WriteDisk(fs, container, options, warnings, progress, ct);
                 else if (android is not null) WriteAndroid(fs, android, options, warnings, progress, ct);
                 else if (firmwareOut is not null) WriteFirmware(fs, firmwareOut, ubiOut, options, warnings, progress, ct);
                 else if (ubiOut) WriteUbi(fs, options, warnings, progress, ct);
-                else warnings.AddRange(WriteTo(Tree, fs, options, progress, ct));
+                else
+                {
+                    warnings.AddRange(WriteTo(Tree, fs, options, progress, ct));
+                    if (_layers is not null && Container is null && options.KeepContainer && options.Format == ImageFormat.SquashFs)
+                    {
+                        // A file that holds the partition: zeros where the overlay was, so that writing it to the partition
+                        // clears the old overlay instead of laying it over the new SquashFS again.
+                        long overlayAt = AlignUp(fs.Length, OverlayAlign);
+                        fs.SetLength(Math.Max(overlayAt + OverlayAlign, _overlayArea!.Value.Length));
+                        warnings.Add("The content of the overlay (the changes made on the device) is now part of the SquashFS. Behind it the file " +
+                                     "is filled with zeros up to its old size, so that the device creates a new, empty overlay on first boot.");
+                    }
+                }
                 fs.Flush(flushToDisk: true);
             }
 
             if (options.Verify != VerifyLevel.None)
             {
                 ct.ThrowIfCancellationRequested();
-                using ImageDocument check = Open(raw, options.TempDirectory, searchEmbedded: false, null, ct, partition, volume: volume);
+                using ImageDocument check = Open(raw, options.TempDirectory, searchEmbedded: false, null, ct, partition, volume: volume, overlay: overlayOut);
                 List<string> problems = TreeComparer.Compare(Tree, check.Tree, TreeComparer.RulesFor(options),
                     options.Verify == VerifyLevel.Content, progress, ct);
                 if (container is not null) problems.AddRange(CompareSurroundings(container, check.Container, ct));
+                if (overlayOut) problems.AddRange(CompareLowerLayer(raw, ct));
                 if (ubiOut && Ubi is not null && WritesContainer(options)) problems.AddRange(CompareVolumes(Ubi, check.Ubi, ct));
                 if (android is not null) problems.AddRange(CompareAndroid(android, check.Android, ct));
                 if (firmwareOut is not null) problems.AddRange(CompareFirmware(firmwareOut, check.Firmware, ct));
@@ -1550,8 +1662,94 @@ public sealed class ImageDocument : IDisposable
         warnings.AddRange(Sidecars.Update(path, bmap, updated));
 
         ImageDocument reopened = Open(path, options.TempDirectory, searchEmbedded: false, null, CancellationToken.None, partition, volume: volume,
-            archiveEntry: outer is ArchiveCompression.Zip or ArchiveCompression.SevenZip ? Archive?.EntryName ?? ArchiveCodec.InnerImageName(path) : null);
+            archiveEntry: outer is ArchiveCompression.Zip or ArchiveCompression.SevenZip ? Archive?.EntryName ?? ArchiveCodec.InnerImageName(path) : null,
+            overlay: reopenOverlay);
         return new SaveResult(reopened, warnings, written, updated);
+    }
+
+    // ------------------------------------------------------------- overlay
+
+    /// <summary>The SquashFS with the overlay behind it, in the unpacked file: where it starts, and the source to read it from.</summary>
+    private (long Start, IBlockSource Source, bool Shared) OverlaySource()
+    {
+        if (Container is { } disk) return (disk.Partition.Offset, disk.Disk, false);
+        if (_whole is null || _overlayArea is null) throw new InvalidOperationException("The document has no overlay.");
+        return (_overlayArea.Value.Offset, _whole.Share(), true);
+    }
+
+    /// <summary>
+    /// Writes the file again with a new overlay filesystem: its "upper" folder holds what differs from the
+    /// SquashFS. Everything else - the SquashFS, the rest of the partition, other partitions - is copied as it is.
+    /// </summary>
+    private void WriteOverlay(FileStream fs, List<string> warnings, IProgress<ProgressInfo>? progress, CancellationToken ct)
+    {
+        OverlayInfo info = _layers!.Info;
+        (long start, IBlockSource source, bool shared) = OverlaySource();
+        try
+        {
+            long overlayStart = start + info.Offset, overlayEnd = overlayStart + info.Length;
+            (FsTree data, _) = _layers.BuildData(ct);
+            using (data)
+            {
+                CopyRange(source, 0, overlayStart, fs, progress, ct);
+                var o = new SaveOptions { Format = info.Format, Verify = VerifyLevel.None };
+                if (info.Ext is { } ext) o.Ext = ExtOptions.FromInfo(ext);
+                if (info.F2fs is { } f2) o.F2fs = F2fsOptions.FromInfo(f2);
+                fs.Position = overlayStart;
+                try
+                {
+                    warnings.AddRange(WriteTo(data, fs, o, progress, ct).Select(w => "Overlay: " + w));
+                }
+                catch (FsNoSpaceException)
+                {
+                    throw new FsException($"The changes do not fit into the overlay ({DiskText.Size(info.Length)}). Remove some files, " +
+                                          "or save with the overlay merged into the SquashFS.");
+                }
+                if (fs.Length > overlayEnd)
+                    throw new FsException($"The new overlay takes {DiskText.Size(fs.Length - overlayStart)}, more than the {DiskText.Size(info.Length)} of the old one.");
+            }
+            if (source.Length > overlayEnd) CopyRange(source, overlayEnd, source.Length - overlayEnd, fs, progress, ct);
+            if (fs.Length < source.Length) fs.SetLength(source.Length);
+        }
+        finally
+        {
+            if (shared) source.Dispose();
+        }
+    }
+
+    /// <summary>Checks that the written file has the SquashFS and everything in front of it unchanged.</summary>
+    private List<string> CompareLowerLayer(string raw, CancellationToken ct)
+    {
+        var problems = new List<string>();
+        (long start, IBlockSource source, bool shared) = OverlaySource();
+        try
+        {
+            using var written = new FileBlockSource(raw);
+            long end = start + _layers!.Info.Offset;
+            byte[] x = new byte[1 << 20], y = new byte[1 << 20];
+            for (long offset = 0; offset < end;)
+            {
+                ct.ThrowIfCancellationRequested();
+                int n = (int)Math.Min(x.Length, end - offset);
+                source.ReadExactly(offset, x.AsSpan(0, n));
+                written.ReadExactly(offset, y.AsSpan(0, n));
+                if (!x.AsSpan(0, n).SequenceEqual(y.AsSpan(0, n)))
+                {
+                    problems.Add("The SquashFS or the data in front of it differs from the source, although only the overlay was to be written.");
+                    break;
+                }
+                offset += n;
+            }
+        }
+        catch (FsException ex)
+        {
+            problems.Add("The written file is shorter than expected: " + ex.Message);
+        }
+        finally
+        {
+            if (shared) source.Dispose();
+        }
+        return problems;
     }
 
     // ------------------------------------------------------ Android image
@@ -1939,14 +2137,18 @@ public sealed class ImageDocument : IDisposable
         long end = Math.Max(fsLength, stored);      // the file never gets shorter: stale data on a card would show through
         if (squash)
         {
-            bool overlayStays = oldOverlay == newOverlay && newSlot == slot;
+            // The content of a merged overlay is now in the filesystem: the overlay must not be applied over it again.
+            bool overlayStays = oldOverlay == newOverlay && newSlot == slot && _layers is null;
             if (overlayStays)
             {
                 if (stored > newOverlay) CopyRange(disk, part.Offset + newOverlay, stored - newOverlay, fs, progress, ct);
             }
             else
             {
-                if (oldOverlay >= 0 && oldOverlay < stored && HoldsData(disk, part.Offset + oldOverlay, stored - oldOverlay))
+                if (_layers is not null)
+                    warnings.Add("The content of the overlay (the changes made on the device) is now part of the SquashFS, and the overlay " +
+                                 "was cleared: the device creates a new, empty overlay on first boot.");
+                else if (oldOverlay >= 0 && oldOverlay < stored && HoldsData(disk, part.Offset + oldOverlay, stored - oldOverlay))
                     warnings.Add("The data that followed the old filesystem in the partition (the writable overlay of the system) " +
                                  "was cleared, because the size of the filesystem changed. The device creates a new, empty overlay on first boot.");
                 // Zeros where the overlay starts now make the device format it instead of trusting leftovers on the card.
